@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { admin } from "@/lib/firebaseAdmin";
+import { getErrorMessage } from "@/lib/errorUtils";
+import { SelectedProject } from "@/types/codesync";
 
 const db = admin.firestore();
 
@@ -7,13 +9,13 @@ export async function POST(req: Request) {
   try {
     const { projectId, editorEmail, senderEmail } = await req.json();
 
-    if (!projectId || !editorEmail || !senderEmail)
+    if (!projectId || !editorEmail || !senderEmail) {
       return NextResponse.json(
         { error: "Missing parameters" },
         { status: 400 }
       );
+    }
 
-    // Fetch all invites by this user for this project
     const snap = await db
       .collection("collaborationInvites")
       .where("senderId", "==", senderEmail)
@@ -21,12 +23,15 @@ export async function POST(req: Request) {
       .get();
 
     const batch = db.batch();
+    let hasUpdates = false;
 
     snap.forEach((doc) => {
       const data = doc.data();
+      if (!Array.isArray(data.selectedProjects)) return;
 
-      const updatedProjects = data.selectedProjects.map((proj: any) => {
-        if (proj.project_id === projectId) {
+      const updatedProjects = (data.selectedProjects as SelectedProject[]).map((proj) => {
+        if (proj.project_id === projectId || proj.projectId === projectId) {
+          hasUpdates = true;
           return {
             ...proj,
             role: data.email === editorEmail ? "editor" : "viewer",
@@ -38,11 +43,13 @@ export async function POST(req: Request) {
       batch.update(doc.ref, { selectedProjects: updatedProjects });
     });
 
-    await batch.commit();
+    if (hasUpdates) {
+      await batch.commit();
+    }
 
     return NextResponse.json({ message: "Role updated successfully" });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Role update error:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: getErrorMessage(err) }, { status: 500 });
   }
 }

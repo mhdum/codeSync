@@ -1,8 +1,9 @@
-// api/get
 import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
+import { getErrorMessage } from "@/lib/errorUtils";
 
 export const dynamic = "force-dynamic";
+
 export async function GET(req: Request) {
   try {
     const url = new URL(req.url);
@@ -33,12 +34,12 @@ export async function GET(req: Request) {
     });
 
     return NextResponse.json({ projects }, { status: 200 });
-  } catch (err: any) {
-    console.error("❌ Error fetching projects:", err);
+  } catch (err: unknown) {
+    console.error("Error fetching projects:", err);
     return NextResponse.json(
       {
         message: "Error fetching projects",
-        error: err?.message || String(err),
+        error: getErrorMessage(err),
       },
       { status: 500 }
     );

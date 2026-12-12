@@ -1,4 +1,5 @@
 import { adminDb } from "@/lib/firebaseAdmin";
+import { getErrorMessage } from "@/lib/errorUtils";
 
 export async function POST(req: Request) {
   try {
@@ -8,8 +9,8 @@ export async function POST(req: Request) {
       return new Response("Email missing", { status: 400 });
     }
 
-    const localEmailLower = localEmail.toLowerCase();
-    const emailLower = email.toLowerCase();
+    const localEmailLower = String(localEmail).toLowerCase();
+    const emailLower = String(email).toLowerCase();
 
     const userRef = adminDb.collection("users").doc(localEmailLower);
     const userSnap = await userRef.get();
@@ -18,30 +19,26 @@ export async function POST(req: Request) {
       return new Response("Original user not found", { status: 404 });
     }
 
-    // ✅ Update only specific fields while preserving others
     await userRef.set(
       {
         name: name || "",
         email: emailLower,
       },
-      { merge: true } // ensures only provided fields are updated
+      { merge: true }
     );
 
-    return new Response(
-      JSON.stringify({ message: "Profile updated" }),
-      {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }
-    );
-  } catch (err: any) {
-    console.error("🔥 Error updating profile:", err);
+    return new Response(JSON.stringify({ message: "Profile updated" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch (err: unknown) {
+    console.error("Error updating profile:", err);
     return new Response(
       JSON.stringify({
         message: "Error updating profile",
-        error: err.message || String(err),
+        error: getErrorMessage(err),
       }),
-      { status: 500 }
+      { status: 500, headers: { "Content-Type": "application/json" } }
     );
   }
 }

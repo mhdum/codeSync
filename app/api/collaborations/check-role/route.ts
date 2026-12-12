@@ -1,4 +1,6 @@
 import { admin } from "@/lib/firebaseAdmin";
+import { getErrorMessage } from "@/lib/errorUtils";
+import { SelectedProject } from "@/types/codesync";
 import { NextResponse } from "next/server";
 
 export async function POST(req: Request) {
@@ -19,7 +21,6 @@ export async function POST(req: Request) {
     let role: "editor" | "viewer" | null = null;
 
     // 1) Check if user is the sender (project admin) for this project
-    // Query invites where senderId == userEmail and status == 'accepted' (optional)
     const adminSnap = await firestore
       .collection("collaborationInvites")
       .where("senderId", "==", userEmail)
@@ -28,12 +29,11 @@ export async function POST(req: Request) {
 
     if (!adminSnap.empty) {
       adminSnap.forEach((doc) => {
-        const data: any = doc.data();
-        const selectedProjects: any[] = Array.isArray(data.selectedProjects)
-          ? data.selectedProjects
+        const data = doc.data();
+        const selectedProjects: SelectedProject[] = Array.isArray(data.selectedProjects)
+          ? (data.selectedProjects as SelectedProject[])
           : [];
 
-        // If any selectedProjects entry matches this projectId -> user is admin for that project
         const match = selectedProjects.find(
           (p) => p && (p.project_id === projectId || p.projectId === projectId)
         );
@@ -52,9 +52,9 @@ export async function POST(req: Request) {
 
     if (!collabSnap.empty) {
       collabSnap.forEach((doc) => {
-        const data: any = doc.data();
-        const selectedProjects: any[] = Array.isArray(data.selectedProjects)
-          ? data.selectedProjects
+        const data = doc.data();
+        const selectedProjects: SelectedProject[] = Array.isArray(data.selectedProjects)
+          ? (data.selectedProjects as SelectedProject[])
           : [];
 
         const match = selectedProjects.find(
@@ -63,11 +63,9 @@ export async function POST(req: Request) {
 
         if (match) {
           isCollaborator = true;
-          // prefer explicit role if present
           if (match.role === "editor" || match.role === "viewer") {
             role = match.role;
           } else if (!role) {
-            // default to viewer if nothing found yet
             role = "viewer";
           }
         }
@@ -79,10 +77,10 @@ export async function POST(req: Request) {
       isCollaborator,
       role,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("check-role error:", err);
     return NextResponse.json(
-      { error: "Server error", details: String(err) },
+      { error: "Server error", details: getErrorMessage(err) },
       { status: 500 }
     );
   }

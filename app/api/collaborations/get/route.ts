@@ -1,42 +1,54 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
+import { getErrorMessage } from "@/lib/errorUtils";
+import { SelectedProject } from "@/types/codesync";
 
 export const dynamic = "force-dynamic";
+
+interface FirestoreTimestampLike {
+  seconds?: number;
+}
+
 export async function GET(req: NextRequest) {
   try {
     const email = req.nextUrl.searchParams.get("email");
     if (!email) return NextResponse.json({ projects: [] });
 
-    // 1️⃣ Query accepted collaboration invites for this email
     const snapshot = await adminDb
       .collection("collaborationInvites")
       .where("status", "==", "accepted")
       .where("email", "==", email)
       .get();
 
-    const collaboratedProjects: any[] = [];
+    const collaboratedProjects: {
+      project_id: string | null;
+      name: string;
+      ownerId: string | null;
+      inviteId: string;
+      createdAt: string | null;
+      _raw: SelectedProject;
+    }[] = [];
 
-    // 2️⃣ Loop through all invites and extract projects
     snapshot.forEach((docSnap) => {
       const data = docSnap.data();
       if (Array.isArray(data.selectedProjects)) {
-        data.selectedProjects.forEach((proj: any) => {
-          // Normalize createdAt to ISO string
+        (data.selectedProjects as SelectedProject[]).forEach((proj) => {
           let createdAtIso: string | null = null;
-          if (proj.createdAt?.seconds) {
-            createdAtIso = new Date(proj.createdAt.seconds * 1000).toISOString();
-          } else if (typeof proj.createdAt === "string") {
-            createdAtIso = proj.createdAt;
-          } else if (proj.createdAt instanceof Date) {
-            createdAtIso = proj.createdAt.toISOString();
+          const ts = proj.createdAt as FirestoreTimestampLike | string | Date | undefined;
+          if (ts && typeof ts === "object" && "seconds" in ts && typeof ts.seconds === "number") {
+            createdAtIso = new Date(ts.seconds * 1000).toISOString();
+          } else if (typeof ts === "string") {
+            createdAtIso = ts;
+          } else if (ts instanceof Date) {
+            createdAtIso = ts.toISOString();
           } else {
             createdAtIso = new Date().toISOString();
           }
 
           collaboratedProjects.push({
-            project_id: proj.project_id ?? proj.id ?? null,
+            project_id: proj.project_id ?? proj.projectId ?? proj.id ?? null,
             name: proj.name ?? proj.projectName ?? "Untitled",
-            ownerId: proj.ownerid ?? data.senderId ?? null,
+            ownerId: proj.ownerid ?? (typeof data.senderId === "string" ? data.senderId : null),
             inviteId: docSnap.id,
             createdAt: createdAtIso,
             _raw: proj,
@@ -45,12 +57,11 @@ export async function GET(req: NextRequest) {
       }
     });
 
-    // 3️⃣ Return result
     return NextResponse.json({ projects: collaboratedProjects });
-  } catch (error: any) {
-    console.error("🔥 collaborations/get error:", error);
+  } catch (error: unknown) {
+    console.error("collaborations/get error:", error);
     return NextResponse.json(
-      { error: error.message || "Failed to fetch collaborations" },
+      { error: getErrorMessage(error, "Failed to fetch collaborations") },
       { status: 500 }
     );
   }

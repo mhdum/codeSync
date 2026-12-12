@@ -1,14 +1,14 @@
-// app/api/invite/accept/route.ts
 import { NextResponse } from "next/server";
 import { admin } from "@/lib/firebaseAdmin";
+import { getErrorMessage } from "@/lib/errorUtils";
+import { SelectedProject } from "@/types/codesync";
 
 const db = admin.firestore();
 
 interface InviteData {
   email: string;
-  selectedProjects: { projectId?: string; project_id?: string }[];
+  selectedProjects: SelectedProject[];
   status?: string;
-  [key: string]: any;
 }
 
 export async function POST(req: Request) {
@@ -26,11 +26,10 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Invitation not found" }, { status: 404 });
     }
 
-    const invite = inviteSnap.data() as InviteData; // ✅ Safe type assertion
+    const invite = inviteSnap.data() as InviteData;
 
-    // ✅ Normalize both emails
     const inviteEmail = invite.email?.trim().toLowerCase();
-    const userEmail = email.trim().toLowerCase();
+    const userEmail = String(email).trim().toLowerCase();
 
     if (!inviteEmail) {
       return NextResponse.json(
@@ -39,7 +38,6 @@ export async function POST(req: Request) {
       );
     }
 
-    // ✅ Allow only the intended user to accept
     if (inviteEmail !== userEmail) {
       return NextResponse.json(
         { error: `Unauthorized. This invite was sent to ${invite.email}` },
@@ -50,35 +48,40 @@ export async function POST(req: Request) {
     if (!Array.isArray(invite.selectedProjects) || invite.selectedProjects.length === 0) {
       return NextResponse.json({ error: "No projects in invitation" }, { status: 400 });
     }
-    
+
     const updatedSelectedProjects = invite.selectedProjects.map((proj) => ({
       ...proj,
       role: "viewer",
     }));
 
-    // ✅ Mark invitation as accepted
     await inviteRef.update({
       status: "accepted",
       acceptedAt: new Date().toISOString(),
-      selectedProjects: updatedSelectedProjects
+      selectedProjects: updatedSelectedProjects,
     });
 
-    // ✅ Add collaborator to each project
     const batch = db.batch();
+    let hasProjectUpdates = false;
     for (const proj of updatedSelectedProjects) {
       const projectId = proj.projectId || proj.project_id;
       if (!projectId) continue;
       const projectRef = db.collection("projects").doc(projectId);
+      const projectSnap = await projectRef.get();
+      if (!projectSnap.exists) continue;
+
+      hasProjectUpdates = true;
       batch.update(projectRef, {
         collaborators: admin.firestore.FieldValue.arrayUnion(invite.email),
-
       });
     }
-    await batch.commit();
 
-    return NextResponse.json({ message: "Invitation accepted successfully" });
-  } catch (error: any) {
+    if (hasProjectUpdates) {
+      await batch.commit();
+    }
+
+    return NextResponse.json({ success: true, message: "Invitation accepted successfully" });
+  } catch (error: unknown) {
     console.error("Invite accept error:", error);
-    return NextResponse.json({ error: error.message || "Server error" }, { status: 500 });
+    return NextResponse.json({ error: getErrorMessage(error) }, { status: 500 });
   }
 }

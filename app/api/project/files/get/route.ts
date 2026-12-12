@@ -1,8 +1,18 @@
-// api/get  (or name it api/projects/with-files)
 import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
+import { getErrorMessage } from "@/lib/errorUtils";
 
 export const dynamic = "force-dynamic";
+
+interface FileRecord {
+  file_id: string;
+  project_id?: string;
+  file_extension?: string;
+  createdAt: Date | null;
+  updatedAt: Date | null;
+  [key: string]: unknown;
+}
+
 export async function GET(req: Request) {
   try {
     const url = new URL(req.url);
@@ -15,7 +25,6 @@ export async function GET(req: Request) {
       );
     }
 
-    // Step 1: Fetch all projects for this owner
     const projectsSnapshot = await adminDb
       .collection("projects")
       .where("ownerid", "==", ownerid)
@@ -25,55 +34,54 @@ export async function GET(req: Request) {
       return NextResponse.json({ projects: [] }, { status: 200 });
     }
 
-    const projects = [];
     const projectIds = projectsSnapshot.docs.map((doc) => doc.id);
+    const filesByProjectId: Record<string, FileRecord[]> = {};
 
-    // Step 2: Fetch all files for these project IDs in one batched query
-    const filesSnapshot = await adminDb
-      .collection("project_files")
-      .where("project_id", "in", projectIds) // Efficiently get all files for these projects
-      .get();
+    // Firestore `in` filter supports at most 30 values per query
+    const chunkSize = 30;
+    for (let i = 0; i < projectIds.length; i += chunkSize) {
+      const chunk = projectIds.slice(i, i + chunkSize);
+      const filesSnapshot = await adminDb
+        .collection("project_files")
+        .where("project_id", "in", chunk)
+        .get();
 
-    // Group files by project_id
-    const filesByProjectId: Record<string, any[]> = {};
-    filesSnapshot.docs.forEach((doc) => {
-      const data = doc.data();
-      const pid = data.project_id;
+      filesSnapshot.docs.forEach((doc) => {
+        const data = doc.data();
+        const pid = typeof data.project_id === "string" ? data.project_id : "";
+        if (!pid) return;
 
-      if (!filesByProjectId[pid]) {
-        filesByProjectId[pid] = [];
-      }
+        if (!filesByProjectId[pid]) {
+          filesByProjectId[pid] = [];
+        }
 
-      filesByProjectId[pid].push({
-        file_id: doc.id,
-        ...data,
-        createdAt: data.createdAt?.toDate?.() ?? null,
-        updatedAt: data.updatedAt?.toDate?.() ?? null,
+        filesByProjectId[pid].push({
+          file_id: doc.id,
+          ...data,
+          createdAt: data.createdAt?.toDate?.() ?? null,
+          updatedAt: data.updatedAt?.toDate?.() ?? null,
+        });
       });
-    });
+    }
 
-    // Step 3: Build final projects array with nested files
-    for (const doc of projectsSnapshot.docs) {
+    const projects = projectsSnapshot.docs.map((doc) => {
       const data = doc.data();
-
-      projects.push({
+      return {
         project_id: doc.id,
         ...data,
         createdAt: data.createdAt?.toDate?.() ?? null,
         updatedAt: data.updatedAt?.toDate?.() ?? null,
-        files: filesByProjectId[doc.id] || [], // Attach files (empty array if none)
-      });
-    }
-
-    console.log(projects)
+        files: filesByProjectId[doc.id] || [],
+      };
+    });
 
     return NextResponse.json({ projects }, { status: 200 });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Error fetching projects with files:", err);
     return NextResponse.json(
       {
         message: "Error fetching projects with files",
-        error: err?.message || String(err),
+        error: getErrorMessage(err),
       },
       { status: 500 }
     );

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { adminDb, admin } from "@/lib/firebaseAdmin";
+import { getErrorMessage } from "@/lib/errorUtils";
 
 export async function POST(req: Request) {
   try {
@@ -9,11 +10,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Missing fields" }, { status: 400 });
     }
 
-    const docRef = adminDb
-      .collection("completed_projects")
-      .doc(userEmail);
+    const docRef = adminDb.collection("completed_projects").doc(userEmail);
 
-    // Save under array or sub-collection
     await docRef.set(
       {
         projects: admin.firestore.FieldValue.arrayUnion({
@@ -26,8 +24,8 @@ export async function POST(req: Request) {
     );
 
     return NextResponse.json({ success: true });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("ERROR marking project completed:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: getErrorMessage(err) }, { status: 500 });
   }
 }
