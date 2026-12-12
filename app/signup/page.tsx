@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -12,11 +12,22 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
 import { FaGithub, FaGoogle } from "react-icons/fa";
 import { toast } from "sonner";
 
-function SignUp() {
+function getSafeCallbackUrl(raw: string | null): string {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) {
+    return "/dashboard";
+  }
+  return raw;
+}
+
+function SignUpContent() {
+  const searchParams = useSearchParams();
+  const callbackUrl = getSafeCallbackUrl(searchParams.get("callbackUrl"));
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -26,7 +37,6 @@ function SignUp() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    // Password strength regex
     const passwordRegex =
       /^(?=.*[0-9])(?=.*[!@#$%^&*])[A-Za-z0-9!@#$%^&*]{8,}$/;
 
@@ -49,7 +59,7 @@ function SignUp() {
       const res = await fetch("/api/signup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
       });
 
       const data = await res.json();
@@ -68,12 +78,17 @@ function SignUp() {
   };
 
   const handleGoogleLogin = async () => {
-    await signIn("google", { callbackUrl: "/dashboard" });
+    await signIn("google", { callbackUrl });
   };
 
   const handleGithubLogin = async () => {
-    await signIn("github", { callbackUrl: "/dashboard" });
+    await signIn("github", { callbackUrl });
   };
+
+  const loginHref =
+    callbackUrl !== "/dashboard"
+      ? `/login?callbackUrl=${encodeURIComponent(callbackUrl)}`
+      : "/login";
 
   return (
     <Card className="w-full max-w-sm mx-auto shadow-lg p-4">
@@ -137,6 +152,7 @@ function SignUp() {
 
         <div className="flex flex-col sm:flex-row gap-4">
           <Button
+            type="button"
             variant="outline"
             className="flex-1 flex items-center justify-center gap-2"
             onClick={handleGoogleLogin}
@@ -146,6 +162,7 @@ function SignUp() {
           </Button>
 
           <Button
+            type="button"
             variant="outline"
             className="flex-1 flex items-center justify-center gap-2"
             onClick={handleGithubLogin}
@@ -156,7 +173,7 @@ function SignUp() {
         </div>
         <div className="mx-auto w-[80%] my-2 text-muted-foreground">
           Already have an account?
-          <Link href="/login" className="px-2 underline text-primary">
+          <Link href={loginHref} className="px-2 underline text-primary">
             SignIn
           </Link>
         </div>
@@ -165,4 +182,10 @@ function SignUp() {
   );
 }
 
-export default SignUp;
+export default function SignUp() {
+  return (
+    <Suspense fallback={<div className="p-6 text-center">Loading sign up...</div>}>
+      <SignUpContent />
+    </Suspense>
+  );
+}

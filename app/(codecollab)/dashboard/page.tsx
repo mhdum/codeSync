@@ -371,8 +371,9 @@ function DashboardContent() {
   }, [status, session, searchParams, fetchOwned, fetchCollaborated]);
 
   useEffect(() => {
+    if (status !== "authenticated" || !session?.user?.email) return;
     const pendingInvite = localStorage.getItem("pendingInvite");
-    const email = session?.user?.email?.toLowerCase() || localStorage.getItem("userEmail");
+    const email = session.user.email.trim().toLowerCase();
     if (pendingInvite && email) {
       (async () => {
         try {
@@ -381,18 +382,22 @@ function DashboardContent() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ inviteId: pendingInvite, email }),
           });
+          const data = await res.json().catch(() => ({}));
           if (res.ok) {
             localStorage.removeItem("pendingInvite");
             window.location.href = "/dashboard?refresh=true";
           } else {
-            toast.error("Failed to accept pending invite");
+            if (res.status === 403 || res.status === 404) {
+              localStorage.removeItem("pendingInvite");
+            }
+            toast.error(data.error || "Failed to accept pending invite");
           }
         } catch {
           toast.error("Error accepting pending invite");
         }
       })();
     }
-  }, [session]);
+  }, [status, session]);
 
   const parseTimestampToMs = (raw: unknown): number | null => {
     if (!raw) return null;

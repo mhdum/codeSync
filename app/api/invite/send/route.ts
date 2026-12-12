@@ -24,7 +24,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const senderRef = adminDb.collection("users").doc(String(senderId).toLowerCase());
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const normalizedSenderId = String(senderId).trim().toLowerCase();
+
+    const senderRef = adminDb.collection("users").doc(normalizedSenderId);
     const senderSnap = await senderRef.get();
 
     let senderName = "Someone";
@@ -34,9 +37,9 @@ export async function POST(req: NextRequest) {
     }
 
     const inviteRef = await adminDb.collection("collaborationInvites").add({
-      email,
+      email: normalizedEmail,
       selectedProjects,
-      senderId,
+      senderId: normalizedSenderId,
       status: "pending",
       createdAt: new Date(),
     });
@@ -58,7 +61,7 @@ export async function POST(req: NextRequest) {
 
     await transporter.sendMail({
       from: `"CodeSync" <${process.env.SMTP_USER}>`,
-      to: email,
+      to: normalizedEmail,
       subject: "CodeSync Collaboration Invitation",
       html: `
         <div style="font-family:Arial,sans-serif;padding:20px;">

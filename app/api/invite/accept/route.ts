@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/authOptions";
 import { admin } from "@/lib/firebaseAdmin";
 import { getErrorMessage } from "@/lib/errorUtils";
 import { SelectedProject } from "@/types/codesync";
@@ -13,10 +15,22 @@ interface InviteData {
 
 export async function POST(req: Request) {
   try {
+    const session = await getServerSession(authOptions);
     const { inviteId, email } = await req.json();
 
-    if (!inviteId || !email) {
-      return NextResponse.json({ error: "Missing parameters" }, { status: 400 });
+    const sessionEmail = session?.user?.email?.trim().toLowerCase() || "";
+    const bodyEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+    const userEmail = sessionEmail || bodyEmail;
+
+    if (!inviteId) {
+      return NextResponse.json({ error: "Missing invitation ID" }, { status: 400 });
+    }
+
+    if (!userEmail) {
+      return NextResponse.json(
+        { error: "Please sign in to accept this invitation" },
+        { status: 401 }
+      );
     }
 
     const inviteRef = db.collection("collaborationInvites").doc(inviteId);
@@ -27,9 +41,7 @@ export async function POST(req: Request) {
     }
 
     const invite = inviteSnap.data() as InviteData;
-
     const inviteEmail = invite.email?.trim().toLowerCase();
-    const userEmail = String(email).trim().toLowerCase();
 
     if (!inviteEmail) {
       return NextResponse.json(
@@ -40,7 +52,11 @@ export async function POST(req: Request) {
 
     if (inviteEmail !== userEmail) {
       return NextResponse.json(
-        { error: `Unauthorized. This invite was sent to ${invite.email}` },
+        {
+          error: `Unauthorized. This invite was sent to ${invite.email}, but you are signed in as ${userEmail}.`,
+          invitedEmail: invite.email,
+          currentEmail: userEmail,
+        },
         { status: 403 }
       );
     }
@@ -49,9 +65,17 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "No projects in invitation" }, { status: 400 });
     }
 
+    if (invite.status === "accepted") {
+      return NextResponse.json({
+        success: true,
+        alreadyAccepted: true,
+        message: "Invitation already accepted",
+      });
+    }
+
     const updatedSelectedProjects = invite.selectedProjects.map((proj) => ({
       ...proj,
-      role: "viewer",
+      role: proj.role === "editor" ? "editor" : "viewer",
     }));
 
     await inviteRef.update({
@@ -71,7 +95,7 @@ export async function POST(req: Request) {
 
       hasProjectUpdates = true;
       batch.update(projectRef, {
-        collaborators: admin.firestore.FieldValue.arrayUnion(invite.email),
+        collaborators: admin.firestore.FieldValue.arrayUnion(inviteEmail),
       });
     }
 

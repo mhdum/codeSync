@@ -42,9 +42,17 @@ function RedirectLogic({ children }: { children: ReactNode }) {
       status === "authenticated" &&
       (pathname === "/" || pathname === "/login" || pathname === "/signup")
     ) {
+      const searchParams =
+        typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+      const callbackUrl = searchParams?.get("callbackUrl");
+      const target =
+        callbackUrl && callbackUrl.startsWith("/") && !callbackUrl.startsWith("//")
+          ? callbackUrl
+          : "/dashboard";
+
       if (!redirectingRef.current) {
         redirectingRef.current = true;
-        router.push("/dashboard");
+        router.push(target);
       }
       return;
     }
