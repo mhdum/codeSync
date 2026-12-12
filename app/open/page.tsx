@@ -2,6 +2,7 @@
 
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useSession } from "next-auth/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -45,6 +46,7 @@ interface ProjectFile {
 function ProjectPageContent() {
   const router = useRouter();
   const params = useSearchParams();
+  const { data: session, status } = useSession();
   const projectId = params.get("projectId");
   const projectName = params.get("filename") || "Untitled Project";
 
@@ -228,7 +230,8 @@ function ProjectPageContent() {
 
     const checkStatus = async () => {
       let url = `/api/project/status/get?projectId=${projectId}`;
-      const userEmail = localStorage.getItem("userEmail");
+      const userEmail =
+        session?.user?.email?.trim().toLowerCase() || localStorage.getItem("userEmail");
       if (!userEmail) return;
       if (isAdmin) {
         url += `&userEmail=${encodeURIComponent(userEmail)}`;
@@ -240,16 +243,17 @@ function ProjectPageContent() {
     };
 
     checkStatus();
-  }, [projectId, isAdmin]);
+  }, [projectId, isAdmin, session]);
 
   useEffect(() => {
-    if (!projectId) return;
+    if (!projectId || status === "loading") return;
 
     const fetchData = async () => {
       try {
         setLoadingCollab(true);
 
-        const email = localStorage.getItem("userEmail");
+        const email =
+          session?.user?.email?.trim().toLowerCase() || localStorage.getItem("userEmail");
 
         const res = await fetch(`/api/collaborations/${projectId}`, {
           headers: { "x-user-email": email || "" },
@@ -263,15 +267,23 @@ function ProjectPageContent() {
     };
 
     fetchData();
-  }, [projectId]);
+  }, [projectId, status, session]);
 
   useEffect(() => {
-    if (!projectId) return;
+    if (!projectId || status === "loading") return;
 
     const checkRole = async () => {
       try {
         setLoadingRole(true);
-        const userEmail = localStorage.getItem("userEmail");
+        const userEmail =
+          session?.user?.email?.trim().toLowerCase() || localStorage.getItem("userEmail");
+        if (!userEmail) {
+          setUserRole(null);
+          setIsAdmin(false);
+          return;
+        }
+        localStorage.setItem("userEmail", userEmail);
+
         const res = await fetch("/api/collaborations/check-role", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -282,17 +294,15 @@ function ProjectPageContent() {
         });
 
         const data = await res.json();
-        setUserRole(data.role);
-        setIsAdmin(data.isAdmin);
-        // setIsCollaborator(data.isCollaborator);
-
+        setUserRole(data.role ?? null);
+        setIsAdmin(Boolean(data.isAdmin));
       } finally {
         setLoadingRole(false);
       }
     };
 
     checkRole();
-  }, [projectId]);
+  }, [projectId, status, session]);
 
   // Update Role
   const updateRole = async () => {
@@ -551,7 +561,7 @@ function ProjectPageContent() {
         <div className="mt-4 flex items-center gap-3">
           <Button
             onClick={handleCreateFile}
-            disabled={creating || userRole === "viewer"}
+            disabled={creating || loadingRole || userRole === "viewer"}
             className="h-10"
           >
             {creating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -637,6 +647,7 @@ function ProjectPageContent() {
                     <Button
                       size="sm"
                       variant="ghost"
+                      disabled={loadingRole}
                       onClick={() =>
                         router.push(
                           `/open/editor/new?filename=${encodeURIComponent(
@@ -645,7 +656,7 @@ function ProjectPageContent() {
                             file.file_extension
                           )}&fileId=${
                             file.id
-                          }&projectId=${projectId}&isAdmin=${isAdmin}&userRole=${userRole}`
+                          }&projectId=${projectId}&isAdmin=${isAdmin}&userRole=${userRole ?? ""}`
                         )
                       }
                     >

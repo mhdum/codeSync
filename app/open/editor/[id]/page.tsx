@@ -4,6 +4,7 @@ import { Suspense, useState, useEffect, useRef, useCallback } from "react";
 import Editor, { OnMount } from "@monaco-editor/react";
 import { Button } from "@/components/ui/button";
 import { useSearchParams } from "next/navigation";
+import { useSession } from "next-auth/react";
 import { Loader2, Eye, EyeOff, CheckCircle, XCircle } from "lucide-react";
 import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
@@ -206,16 +207,20 @@ function revertCollaboratorChanges(currentContent: string, proposal: ChangePropo
 
 function ProjectEditorContent() {
   const params = useSearchParams();
+  const { data: session, status } = useSession();
   const filename = params.get("filename") || "untitled";
   const extension = params.get("extension") || "js";
   const fileId = params.get("fileId") || "";
   const projectId = params.get("projectId") || "";
 
-  // userRole param: "viewer" or "editor"
-  const userRole = params.get("userRole") || "";
-  const isAdmin = boolFromParam(params.get("isAdmin"));
-  const isViewer = userRole === "viewer";
-  const isEditor = userRole === "editor";
+  const paramRole = params.get("userRole") || "";
+  const paramIsAdmin = boolFromParam(params.get("isAdmin"));
+  const [resolvedRole, setResolvedRole] = useState<string>(paramRole);
+  const [resolvedIsAdmin, setResolvedIsAdmin] = useState<boolean>(paramIsAdmin);
+
+  const isAdmin = resolvedIsAdmin;
+  const isViewer = resolvedRole === "viewer";
+  const isEditor = resolvedRole === "editor";
 
   const [output, setOutput] = useState("");
   const [isRunning, setIsRunning] = useState(false);
@@ -226,9 +231,14 @@ function ProjectEditorContent() {
   const [originalContent, setOriginalContent] = useState<string>("");
   const [currentContent, setCurrentContent] = useState<string>("");
   const [showDiff, setShowDiff] = useState(false);
-  const [yjsConnected, setYjsConnected] = useState(false);
+  const [yjsStatus, setYjsStatus] = useState<"connecting" | "connected" | "disconnected">("connecting");
+  const [yjsReady, setYjsReady] = useState(false);
+  const [editorReady, setEditorReady] = useState(false);
+  const [contentLoaded, setContentLoaded] = useState(false);
   const [editorContent, setEditorContent] = useState<string>(""); // used for diffs/UI, not as controlled editor value
   const [inputArgs, setInputArgs] = useState("");
+
+  const yjsConnected = yjsStatus === "connected";
 
   const editorRef = useRef<MonacoEditorInstance | null>(null);
   const ydocRef = useRef<Y.Doc | null>(null);
@@ -354,6 +364,7 @@ function ProjectEditorContent() {
   useEffect(() => {
     if (!fileId) return;
     let cancelled = false;
+    setContentLoaded(false);
 
     (async () => {
       try {
@@ -361,21 +372,30 @@ function ProjectEditorContent() {
         const fileData = await fileRes.json();
         const content = fileData?.content ?? "// Start coding here...";
         if (cancelled) return;
+        currentContentRef.current = content;
+        originalContentRef.current = content;
+        editorContentRef.current = content;
         setOriginalContent(content);
         setCurrentContent(content);
         setEditorContent(content);
         lastProposedContent.current = content;
         sessionStartContent.current = content;
-        // console.log("📥 Initial content loaded", fileId);
       } catch {
         toast.error("Failed to load file content.");
         const fallback = "// Start coding here...";
         if (cancelled) return;
+        currentContentRef.current = fallback;
+        originalContentRef.current = fallback;
+        editorContentRef.current = fallback;
         setOriginalContent(fallback);
         setCurrentContent(fallback);
         setEditorContent(fallback);
         lastProposedContent.current = fallback;
         sessionStartContent.current = fallback;
+      } finally {
+        if (!cancelled) {
+          setContentLoaded(true);
+        }
       }
     })();
 
@@ -384,9 +404,41 @@ function ProjectEditorContent() {
     };
   }, [fileId]);
 
-  // Initialize Yjs
+  // Verify authoritative role from server so newly created projects & refreshed URLs work
   useEffect(() => {
-    if (!fileId) return;
+    if (!projectId || status === "loading") return;
+
+    const userEmail =
+      session?.user?.email?.trim().toLowerCase() || localStorage.getItem("userEmail");
+    if (!userEmail) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/collaborations/check-role", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId, userEmail }),
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (cancelled) return;
+        setResolvedIsAdmin(Boolean(data.isAdmin));
+        setResolvedRole(data.role ?? "");
+      } catch {
+        // retain URL-provided role fallback
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, status, session]);
+
+  // Initialize Yjs
+  const sessionEmail = session?.user?.email?.trim().toLowerCase() || "";
+  useEffect(() => {
+    if (!fileId || !contentLoaded) return;
 
     try {
       providerRef.current?.destroy();
@@ -398,37 +450,45 @@ function ProjectEditorContent() {
     } catch { }
     yTextRef.current = null;
     seededRef.current = false;
+    setYjsReady(false);
 
     // initialize if admin, viewer, or an editor who started a session
     const shouldInit = isAdmin || isViewer || (isEditor && sessionActive);
     if (!shouldInit) {
-      // console.log("🚫 Yjs not initialized (not admin/viewer/editor-in-session)");
+      setYjsStatus("disconnected");
       return;
     }
 
-    // console.log("✅ Initializing Yjs room for file:", fileId);
+    const wsBase = (
+      process.env.NEXT_PUBLIC_YJS_WS_URL ||
+      "wss://yjs-websocket-server-hfb8.onrender.com"
+    ).replace(/\/+$/, "");
 
-    const wsBase = process.env.NEXT_PUBLIC_YJS_WS_URL;
-    if (!wsBase) {
-      return;
-    }
+    // Wake up Render free-tier WebSocket server immediately via HTTPS
+    const httpWakeUrl = wsBase.replace(/^wss:\/\//i, "https://").replace(/^ws:\/\//i, "http://");
+    fetch(httpWakeUrl, { mode: "no-cors" }).catch(() => {});
+
+    setYjsStatus("connecting");
 
     const ydoc = new Y.Doc();
     ydocRef.current = ydoc;
 
     const provider = new WebsocketProvider(
-      `${wsBase}/collaboration/${fileId}`,
-      "",
+      `${wsBase}/collaboration`,
+      fileId,
       ydoc
     );
     providerRef.current = provider;
 
-    provider.on("status", (ev: { status: string }) => {
-      setYjsConnected(ev.status === "connected");
+    provider.on("status", (ev: { status: "connected" | "disconnected" | "connecting" }) => {
+      setYjsStatus(ev.status);
     });
 
     try {
-      const userEmail = typeof window !== "undefined" ? localStorage.getItem("userEmail") || "anonymous" : "anonymous";
+      const userEmail =
+        sessionEmail ||
+        (typeof window !== "undefined" ? localStorage.getItem("userEmail") : null) ||
+        "anonymous";
       provider.awareness.setLocalState({
         user: {
           id: userEmail,
@@ -449,6 +509,7 @@ function ProjectEditorContent() {
 
     const yText = ydoc.getText("monaco");
     yTextRef.current = yText;
+    setYjsReady(true);
 
     const initialToSeed = currentContentRef.current || originalContentRef.current || "// Start coding here...";
     const onSync = () => {
@@ -562,6 +623,7 @@ function ProjectEditorContent() {
     ydoc.on("update", onAutoSave);
 
     return () => {
+      setYjsReady(false);
       try {
         ydoc.off("update", onAutoSave);
       } catch { }
@@ -593,10 +655,11 @@ function ProjectEditorContent() {
       }
       seededRef.current = false;
     };
-  }, [fileId, isAdmin, isViewer, isEditor, sessionActive]);
+  }, [fileId, contentLoaded, isAdmin, isViewer, isEditor, sessionActive, sessionEmail]);
 
   // Create MonacoBinding (dynamic client import avoids SSR window error)
   useEffect(() => {
+    if (!editorReady || !yjsReady) return;
     const editor = editorRef.current;
     const yText = yTextRef.current;
     const provider = providerRef.current;
@@ -640,7 +703,14 @@ function ProjectEditorContent() {
         bindingRef.current = null;
       }
     };
-  }, [yjsConnected, fileId]);
+  }, [editorReady, yjsReady, fileId]);
+
+  // Keep Monaco readOnly option in sync when resolved role updates
+  useEffect(() => {
+    if (!editorRef.current) return;
+    const editable = isAdmin || (isEditor && sessionActive);
+    editorRef.current.updateOptions({ readOnly: !editable });
+  }, [isAdmin, isEditor, sessionActive]);
 
   // useEffect(() => {
 
@@ -769,6 +839,7 @@ function ProjectEditorContent() {
   const handleEditorMount = useCallback(
     (editor: MonacoEditorInstance) => {
       editorRef.current = editor;
+      setEditorReady(true);
 
       try {
         const currentVal = editor.getValue?.() ?? "";
@@ -1317,7 +1388,21 @@ function ProjectEditorContent() {
         <h2 className="font-semibold text-lg">
           Editing: <span className="text-blue-400">{filename}.{extension}</span>
           {isSaving && (<span className="ml-2 text-sm text-gray-400 flex items-center"><Loader2 className="w-4 h-4 animate-spin mr-1" /> Saving...</span>)}
-          <span className={`ml-2 text-xs ${yjsConnected ? "text-green-400" : "text-red-400"}`}>{yjsConnected ? "🟢 Connected" : "🔴 Disconnected"}</span>
+          <span
+            className={`ml-2 text-xs ${
+              yjsStatus === "connected"
+                ? "text-green-400"
+                : yjsStatus === "connecting"
+                ? "text-yellow-400"
+                : "text-red-400"
+            }`}
+          >
+            {yjsStatus === "connected"
+              ? "🟢 Connected"
+              : yjsStatus === "connecting"
+              ? "🟡 Connecting..."
+              : "🔴 Disconnected"}
+          </span>
         </h2>
 
         <div className="flex items-center gap-3">

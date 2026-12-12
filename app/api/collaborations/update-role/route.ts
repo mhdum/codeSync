@@ -16,9 +16,13 @@ export async function POST(req: Request) {
       );
     }
 
+    const trimmedSender = String(senderEmail).trim();
+    const senderCandidates = Array.from(new Set([trimmedSender, trimmedSender.toLowerCase()]));
+    const normalizedEditorEmail = String(editorEmail).trim().toLowerCase();
+
     const snap = await db
       .collection("collaborationInvites")
-      .where("senderId", "==", senderEmail)
+      .where("senderId", "in", senderCandidates)
       .where("status", "==", "accepted")
       .get();
 
@@ -28,13 +32,14 @@ export async function POST(req: Request) {
     snap.forEach((doc) => {
       const data = doc.data();
       if (!Array.isArray(data.selectedProjects)) return;
+      const docEmail = typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
 
       const updatedProjects = (data.selectedProjects as SelectedProject[]).map((proj) => {
         if (proj.project_id === projectId || proj.projectId === projectId) {
           hasUpdates = true;
           return {
             ...proj,
-            role: data.email === editorEmail ? "editor" : "viewer",
+            role: docEmail === normalizedEditorEmail ? "editor" : "viewer",
           };
         }
         return proj;

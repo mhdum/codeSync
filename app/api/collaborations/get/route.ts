@@ -11,13 +11,16 @@ interface FirestoreTimestampLike {
 
 export async function GET(req: NextRequest) {
   try {
-    const email = req.nextUrl.searchParams.get("email");
-    if (!email) return NextResponse.json({ projects: [] });
+    const rawEmail = req.nextUrl.searchParams.get("email");
+    if (!rawEmail) return NextResponse.json({ projects: [] });
+
+    const trimmedEmail = rawEmail.trim();
+    const emailCandidates = Array.from(new Set([trimmedEmail, trimmedEmail.toLowerCase()]));
 
     const snapshot = await adminDb
       .collection("collaborationInvites")
       .where("status", "==", "accepted")
-      .where("email", "==", email)
+      .where("email", "in", emailCandidates)
       .get();
 
     const collaboratedProjects: {

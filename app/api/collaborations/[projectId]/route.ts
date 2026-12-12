@@ -18,9 +18,12 @@ export async function GET(req: Request, { params }: RouteContext) {
       return NextResponse.json({ error: "Missing user email" }, { status: 400 });
     }
 
+    const trimmedSender = senderEmail.trim();
+    const senderCandidates = Array.from(new Set([trimmedSender, trimmedSender.toLowerCase()]));
+
     const snap = await db
       .collection("collaborationInvites")
-      .where("senderId", "==", senderEmail)
+      .where("senderId", "in", senderCandidates)
       .where("status", "==", "accepted")
       .get();
 

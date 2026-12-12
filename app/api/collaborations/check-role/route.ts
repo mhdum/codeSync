@@ -14,20 +14,47 @@ export async function POST(req: Request) {
       );
     }
 
+    const rawEmail = String(userEmail).trim();
+    const normalizedEmail = rawEmail.toLowerCase();
+    const emailCandidates = Array.from(new Set([rawEmail, normalizedEmail]));
+
     const firestore = admin.firestore();
 
     let isAdmin = false;
     let isCollaborator = false;
     let role: "editor" | "viewer" | null = null;
 
-    // 1) Check if user is the sender (project admin) for this project
-    const adminSnap = await firestore
-      .collection("collaborationInvites")
-      .where("senderId", "==", userEmail)
-      .where("status", "==", "accepted")
-      .get();
+    // 1) Check project document ownership & collaborators directly (works even with 0 invites)
+    const projectSnap = await firestore.collection("projects").doc(projectId).get();
+    if (projectSnap.exists) {
+      const projectData = projectSnap.data();
+      const ownerId =
+        typeof projectData?.ownerid === "string"
+          ? projectData.ownerid.trim().toLowerCase()
+          : "";
+      if (ownerId && ownerId === normalizedEmail) {
+        isAdmin = true;
+      }
 
-    if (!adminSnap.empty) {
+      if (Array.isArray(projectData?.collaborators)) {
+        const listed = projectData.collaborators.some(
+          (c: unknown) => typeof c === "string" && c.trim().toLowerCase() === normalizedEmail
+        );
+        if (listed) {
+          isCollaborator = true;
+          role = "viewer";
+        }
+      }
+    }
+
+    // 2) Check accepted invites sent by this user (legacy admin fallback)
+    if (!isAdmin) {
+      const adminSnap = await firestore
+        .collection("collaborationInvites")
+        .where("senderId", "in", emailCandidates)
+        .where("status", "==", "accepted")
+        .get();
+
       adminSnap.forEach((doc) => {
         const data = doc.data();
         const selectedProjects: SelectedProject[] = Array.isArray(data.selectedProjects)
@@ -43,34 +70,32 @@ export async function POST(req: Request) {
       });
     }
 
-    // 2) Check if user is a collaborator (invite recipient) for this project
+    // 3) Check accepted invites received by this user to resolve editor/viewer role
     const collabSnap = await firestore
       .collection("collaborationInvites")
-      .where("email", "==", userEmail)
+      .where("email", "in", emailCandidates)
       .where("status", "==", "accepted")
       .get();
 
-    if (!collabSnap.empty) {
-      collabSnap.forEach((doc) => {
-        const data = doc.data();
-        const selectedProjects: SelectedProject[] = Array.isArray(data.selectedProjects)
-          ? (data.selectedProjects as SelectedProject[])
-          : [];
+    collabSnap.forEach((doc) => {
+      const data = doc.data();
+      const selectedProjects: SelectedProject[] = Array.isArray(data.selectedProjects)
+        ? (data.selectedProjects as SelectedProject[])
+        : [];
 
-        const match = selectedProjects.find(
-          (p) => p && (p.project_id === projectId || p.projectId === projectId)
-        );
+      const match = selectedProjects.find(
+        (p) => p && (p.project_id === projectId || p.projectId === projectId)
+      );
 
-        if (match) {
-          isCollaborator = true;
-          if (match.role === "editor" || match.role === "viewer") {
-            role = match.role;
-          } else if (!role) {
-            role = "viewer";
-          }
+      if (match) {
+        isCollaborator = true;
+        if (match.role === "editor" || match.role === "viewer") {
+          role = match.role;
+        } else if (!role) {
+          role = "viewer";
         }
-      });
-    }
+      }
+    });
 
     return NextResponse.json({
       isAdmin,
