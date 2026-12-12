@@ -32,6 +32,29 @@ interface DisposableLike {
   dispose: () => void;
 }
 
+const MONACO_LANGUAGE_MAP: Record<string, string> = {
+  js: "javascript",
+  jsx: "javascript",
+  ts: "typescript",
+  tsx: "typescript",
+  py: "python",
+  py3: "python",
+  rb: "ruby",
+  rs: "rust",
+  cs: "csharp",
+  sh: "shell",
+  bash: "shell",
+  kt: "kotlin",
+  pl: "perl",
+  cc: "cpp",
+  cxx: "cpp",
+};
+
+function mapExtensionToMonacoLanguage(ext: string): string {
+  const lower = ext.trim().toLowerCase();
+  return MONACO_LANGUAGE_MAP[lower] || lower || "plaintext";
+}
+
 function boolFromParam(p: string | null) {
   return p === "true" || p === "1";
 }
@@ -1355,18 +1378,24 @@ function ProjectEditorContent() {
     setIsRunning(true);
     setOutput("");
     try {
-      const res = await fetch("https://emkc.org/api/v2/piston/execute", {
+      const res = await fetch("/api/execute", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           language: extension,
-          version: "*",
-          files: [{ name: filename, content: code }],
+          code,
           stdin: inputArgs,
+          filename: `${filename}.${extension}`,
         }),
       });
       const result = await res.json();
-      setOutput(result.run?.output || "No output");
+      if (!res.ok) {
+        const errMsg = result.error || result.output || "Error running code";
+        toast.error(errMsg);
+        setOutput(errMsg);
+        return;
+      }
+      setOutput(result.output || "(Program exited with no output)");
     } catch {
       toast.error("Error running code.");
       setOutput("Error running code");
@@ -1439,7 +1468,7 @@ function ProjectEditorContent() {
           <Editor
             height="100%"
             theme="vs-dark"
-            defaultLanguage={extension}
+            defaultLanguage={mapExtensionToMonacoLanguage(extension)}
             defaultValue={editorContent}
             onMount={handleEditorMount}
             options={{

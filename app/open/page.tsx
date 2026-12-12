@@ -24,12 +24,6 @@ import {
 } from "@/components/ui/popover";
 import { toast } from "sonner";
 
-interface PistonRuntime {
-  language: string;
-  version: string;
-  aliases: string[];
-}
-
 interface Collaborator {
   email: string;
   role?: string;
@@ -184,18 +178,25 @@ function ProjectPageContent() {
     }
   };
 
-  // Fetch supported runtimes
+  // Fetch supported extensions from /api/execute with reliable fallback
   useEffect(() => {
+    const fallbackExtensions = [
+      "bash", "c", "cpp", "cs", "dart", "go", "hs", "java", "js", "kt",
+      "lua", "php", "pl", "py", "r", "rb", "rs", "scala", "sh", "sql", "swift", "ts",
+    ];
+
     const fetchLanguages = async () => {
       try {
-        const res = await fetch("https://emkc.org/api/v2/piston/runtimes");
+        const res = await fetch("/api/execute");
         if (!res.ok) throw new Error("Failed to fetch runtimes");
-        const data: PistonRuntime[] = await res.json();
+        const data: { extensions?: string[] } = await res.json();
 
-        const allAliases = data.flatMap((runtime) => runtime.aliases);
-        setExtensions(allAliases.sort());
+        const list = Array.isArray(data.extensions) && data.extensions.length
+          ? data.extensions
+          : fallbackExtensions;
+        setExtensions(list);
       } catch {
-        toast.error("Failed to load file extensions.");
+        setExtensions(fallbackExtensions);
       } finally {
         setLoading(false);
       }
