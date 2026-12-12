@@ -25,19 +25,20 @@ export default function SettingsPage() {
   useEffect(() => {
     const fetchProfile = async () => {
       const localEmail = localStorage.getItem("userEmail");
-      if (!localEmail) return;
+      if (!localEmail) {
+        setLoadingProfile(false);
+        return;
+      }
 
       try {
-        const res = await fetch(`/api/profile/get?email=${localEmail}`);
+        const res = await fetch(`/api/profile/get?email=${encodeURIComponent(localEmail)}`);
         if (!res.ok) throw new Error("Failed to fetch profile");
         const data = await res.json();
         setUserProfile(data);
 
-        // ✅ Set form fields
         setName(data.name || "");
         setEmail(data.email || "");
-      } catch (error) {
-        // console.error(error);
+      } catch {
         toast.error("Error fetching profile");
       } finally {
         setLoadingProfile(false);
@@ -61,11 +62,8 @@ export default function SettingsPage() {
 
       if (!res.ok) throw new Error("Failed to update profile");
 
-      // alert("Profile updated successfully");
       toast.success("Profile updated successfully");
-    } catch (error) {
-      // console.error(error);
-      // alert("Error updating profile");
+    } catch {
       toast.error("Error updating profile");
     } finally {
       setIsSaving(false);
@@ -76,7 +74,7 @@ export default function SettingsPage() {
 
     <div className="flex-1 flex flex-col">
       {/* Header */}
-      <header className="bg-white dark:bg-gray-900 border-b dark:border-gray-700 ... p-4 flex justify-between items-center">
+      <header className="bg-white dark:bg-gray-900 border-b dark:border-gray-700 p-4 flex justify-between items-center">
         <h2 className="text-xl font-semibold">Settings</h2>
         <div className="flex items-center space-x-4">
           {/* Avatar Skeleton */}

@@ -41,26 +41,27 @@ import { Label } from "@/components/ui/label";
 import { Loader2, Send } from "lucide-react";
 import Link from "next/link";
 import { useSession, signOut } from "next-auth/react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "next/navigation";
-import { useRouter } from "next/navigation";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams, useRouter } from "next/navigation";
 import { toast } from "sonner";
+import { getErrorMessage } from "@/lib/errorUtils";
 
 interface Project {
   name: string;
   createdAt: Date;
   project_id?: string;
+  ownerId?: string | null;
+  role?: "owner" | "collaborator";
 }
 
-type ProjectName = "Project A" | "Project B" | "Project C" | "Project D";
-
-interface ActivityDay {
-  day: string;
-  "Project A": number;
-  "Project B": number;
-  "Project C": number;
-  "Project D": number;
-  [key: string]: string | number;
+interface RawApiProject {
+  project_id?: string;
+  id?: string;
+  name?: string;
+  ownerid?: string;
+  ownerId?: string;
+  createdAt?: { seconds?: number } | string | Date;
+  files?: { file_extension?: string }[];
 }
 
 type CompletedProject = {
@@ -75,7 +76,8 @@ type CreatedProject = {
   createdAt?: { seconds: number };
 };
 
-export default function Dashboard() {
+function DashboardContent() {
+  const router = useRouter();
   const { data: session, status } = useSession();
   const [projectName, setProjectName] = useState("Project 1");
   const [error, setError] = useState("");
@@ -139,10 +141,9 @@ export default function Dashboard() {
   // }
 
   const fetchLanguages = async (userEmail: string) => {
-    const res = await fetch(`/api/project/files/get?ownerid=${userEmail}`);
-    const data = await res.json();
-
-    // console.log("File data", data);
+    const res = await fetch(`/api/project/files/get?ownerid=${encodeURIComponent(userEmail)}`);
+    if (!res.ok) return;
+    const data: { projects?: RawApiProject[] } = await res.json();
 
     const languageCount: Record<string, number> = {
       java: 0,
@@ -152,8 +153,8 @@ export default function Dashboard() {
       others: 0,
     };
 
-    data.projects.forEach((project: any) => {
-      project.files.forEach((file: any) => {
+    (data.projects || []).forEach((project) => {
+      (project.files || []).forEach((file) => {
         const ext = file.file_extension?.toLowerCase();
 
         switch (ext) {
@@ -200,207 +201,155 @@ export default function Dashboard() {
   };
 
   useEffect(() => {
+    if (status === "loading") return;
     const loadStats = async () => {
-      const userEmail = localStorage.getItem("userEmail");
-      if (!userEmail) return;
+      const userEmail = session?.user?.email?.toLowerCase() || localStorage.getItem("userEmail");
+      if (!userEmail) {
+        setLoading(false);
+        return;
+      }
 
-      const res = await fetch(
-        `/api/project/status/summary?userEmail=${userEmail}`
-      );
-
-      const data = await res.json();
-
-      setStats({
-        completedPercentage: data.completedPercentage,
-        nonCompletedPercentage: data.nonCompletedPercentage,
-      });
-      fetchLanguages(userEmail);
-
-      setLoading(false);
+      try {
+        const res = await fetch(
+          `/api/project/status/summary?userEmail=${encodeURIComponent(userEmail)}`
+        );
+        if (res.ok) {
+          const data = await res.json();
+          setStats({
+            completedPercentage: data.completedPercentage ?? 0,
+            nonCompletedPercentage: data.nonCompletedPercentage ?? 0,
+          });
+        }
+        await fetchLanguages(userEmail);
+      } finally {
+        setLoading(false);
+      }
     };
 
     loadStats();
-  }, []);
+  }, [status, session]);
 
-  // Store user email locally
   useEffect(() => {
     if (status === "authenticated" && session?.user?.email) {
-      localStorage.setItem("userEmail", session.user.email);
+      localStorage.setItem("userEmail", session.user.email.toLowerCase());
     }
   }, [status, session]);
 
-  // Fetch profile and projects
-  const fetchOwned = async () => {
-    const email = localStorage.getItem("userEmail");
-    if (!email) return;
+  const parseCreatedAt = (raw: unknown): Date => {
+    if (!raw) return new Date();
+    if (typeof raw === "object" && "seconds" in raw && typeof (raw as { seconds?: number }).seconds === "number") {
+      return new Date(((raw as { seconds: number }).seconds) * 1000);
+    }
+    if (typeof raw === "string") return new Date(raw);
+    if (raw instanceof Date) return raw;
+    return new Date();
+  };
+
+  const fetchOwned = useCallback(async (email: string): Promise<Project[]> => {
     try {
       const res = await fetch(
         `/api/project/get?ownerid=${encodeURIComponent(email)}`
       );
-      if (!res.ok) {
-        // console.warn("project/get failed", res.status);
-        // toast.warning("Error fetching owned projects");
-        return [];
-      }
-      const json = await res.json();
-      const list = (json.projects || []).map((p: any) => ({
-        project_id: p.project_id ?? p.id ?? null,
+      if (!res.ok) return [];
+      const json: { projects?: RawApiProject[] } = await res.json();
+      return (json.projects || []).map((p) => ({
+        project_id: p.project_id ?? p.id,
         name: p.name ?? "Untitled",
         ownerId: p.ownerid ?? email,
-        createdAt: p.createdAt?.seconds
-          ? new Date(p.createdAt.seconds * 1000)
-          : p.createdAt
-          ? new Date(p.createdAt)
-          : new Date(),
-        role: "owner",
+        createdAt: parseCreatedAt(p.createdAt),
+        role: "owner" as const,
       }));
-      // console.log("Owned projects:", list);
-      return list;
-    } catch (e) {
-      // console.error("fetchOwned error", e);
+    } catch {
       toast.error("Error fetching owned projects");
       return [];
     }
-  };
+  }, []);
 
-   const parseCreatedAt = (raw: any) => {
-      if (!raw) return new Date();
-      if (raw.seconds) return new Date(raw.seconds * 1000); // Firestore timestamp
-      if (typeof raw === "string") return new Date(raw); // ISO string
-      if (raw instanceof Date) return raw;
-      return new Date();
-    };
-  const fetchCollaborated = async () => {
-    const email = localStorage.getItem("userEmail");
-    if (!email) return;
+  const fetchCollaborated = useCallback(async (email: string): Promise<Project[]> => {
     try {
       const res = await fetch(
         `/api/collaborations/get?email=${encodeURIComponent(email)}`
       );
-      if (!res.ok) {
-        // console.warn("collaborations/get failed", res.status);
-        // toast.warning("Error fetching collaborated projects");
-        return [];
-      }
-      const json = await res.json();
-      // console.log("Collaborations API response:", json);
-      const list = (json.projects || []).map((p: any) => ({
-        project_id: p.project_id ?? p.id ?? null,
+      if (!res.ok) return [];
+      const json: { projects?: RawApiProject[] } = await res.json();
+      return (json.projects || []).map((p) => ({
+        project_id: p.project_id ?? p.id,
         name: p.name ?? "Untitled",
         ownerId: p.ownerId ?? p.ownerid ?? null,
         createdAt: parseCreatedAt(p.createdAt),
-        role: "collaborator",
+        role: "collaborator" as const,
       }));
-      // console.log("Collaborated projects parsed:", list);
-      return list;
-    } catch (e) {
-      // console.error("fetchCollaborated error", e);
+    } catch {
       toast.error("Error fetching collaborated projects");
-
       return [];
     }
-  };
+  }, []);
 
   useEffect(() => {
-    const email = localStorage.getItem("userEmail");
-    if (!email) return;
+    if (status === "loading") return;
+    const email = session?.user?.email?.toLowerCase() || localStorage.getItem("userEmail");
+    if (!email) {
+      setLoadingProjects(false);
+      setDurationsLoading(false);
+      return;
+    }
+
     const loadAll = async () => {
       setLoadingProjects(true);
       try {
         const [owned, collaborated] = await Promise.all([
-          fetchOwned(),
-          fetchCollaborated(),
+          fetchOwned(email),
+          fetchCollaborated(email),
         ]);
 
-        // save owner-only list
         setOwnedProjects(owned);
 
-        // dedupe by project_id (keep owner version if duplicate)
-        const map = new Map<string, any>();
+        const map = new Map<string, Project>();
         [...owned, ...collaborated].forEach((p) => {
-          if (!p.project_id) return; // skip invalid
+          if (!p.project_id) return;
           if (!map.has(p.project_id)) map.set(p.project_id, p);
           else {
             const existing = map.get(p.project_id);
-            if (existing.role !== "owner" && p.role === "owner")
+            if (existing && existing.role !== "owner" && p.role === "owner") {
               map.set(p.project_id, p);
+            }
           }
         });
-        const merged = Array.from(map.values());
-        // console.log("Merged projects:", merged);
-        setProjects(merged);
+        setProjects(Array.from(map.values()));
       } catch (err: unknown) {
-        if (err instanceof Error) {
-          toast.error(err.message);
-          console.error("Error loading projects:", err);
-        } else if (typeof err === "string") {
-          toast.error(err);
-          console.error("Error loading projects:", err);
-        } else {
-          toast.error("Error loading projects");
-        }
+        toast.error(getErrorMessage(err, "Error loading projects"));
       } finally {
         setLoadingProjects(false);
       }
     };
 
-    const refresh = searchParams.get("refresh");
-    loadAll(); // ✅ run even if already mounted
-
-    if (refresh) {
-      // console.log("Force refreshing dashboard data after invite accept");
-    }
-
     const fetchProfile = async () => {
-      if (!email) return;
-
       try {
         const res = await fetch(
           `/api/profile/get?email=${encodeURIComponent(email)}`
         );
         if (!res.ok) return;
-        // const data = await res.json();
-        // setUserProfile(data);
-      } catch (err) {
-        // console.error("Profile fetch error:", err);
+      } catch {
         toast.error("Error fetching profile");
-      } finally {
-        // setLoadingProfile(false);
       }
     };
 
     const fetchStats = async () => {
-      const userEmail = localStorage.getItem("userEmail");
-      if (!userEmail) {
-        setDurationsLoading(false);
-        // console.warn("fetchStats: no userEmail in localStorage");
-        // toast.warning("No user email found for fetching stats");
-        return;
-      }
-
       try {
         setDurationsLoading(true);
         const res = await fetch(
-          `/api/project/project-stats?userEmail=${encodeURIComponent(
-            userEmail
-          )}`
+          `/api/project/project-stats?userEmail=${encodeURIComponent(email)}`
         );
         if (!res.ok) {
-          // console.error("project-stats fetch failed", res.status);
           toast.error("Error fetching project statistics");
-          setDurationsLoading(false);
           return;
         }
 
         const data = await res.json();
-
-        // percentages
         setStats({
           completedPercentage: data.completedPercentage ?? 0,
           nonCompletedPercentage: data.nonCompletedPercentage ?? 0,
         });
-
-        // project arrays (defensive)
         setProjectStats({
           completedProjects: Array.isArray(data.completedProjects)
             ? data.completedProjects
@@ -409,47 +358,21 @@ export default function Dashboard() {
             ? data.createdProjects
             : [],
         });
-      } catch (err) {
-        // console.error("fetchStats error:", err);
-        // toast.error("Error fetching project statistics");
+      } catch {
+        // ignore transient stats error
       } finally {
         setDurationsLoading(false);
       }
     };
 
-    // const fetchProjects = async () => {
-    //   const ownerid = localStorage.getItem("userEmail");
-    //   if (!ownerid) return;
-
-    //   try {
-    //     const res = await fetch(`/api/project/get?ownerid=${encodeURIComponent(ownerid)}`);
-    //     if (!res.ok) return;
-    //     const data = await res.json();
-    //     if (Array.isArray(data.projects)) {
-    //       const projectsWithDate = data.projects.map((proj: any) => ({
-    //         ...proj,
-    //         createdAt: proj.createdAt?.seconds ? new Date(proj.createdAt.seconds * 1000) : new Date(),
-    //       }));
-    //       setProjects(projectsWithDate);
-    //     }
-    //   } catch (err) {
-    //     console.error("Error fetching projects:", err);
-    //   } finally {
-    //     setLoadingProjects(false);
-    //   }
-    // };
-
-   
-
     loadAll();
     fetchStats();
     fetchProfile();
-    // fetchProjects();
-  }, [searchParams]);
+  }, [status, session, searchParams, fetchOwned, fetchCollaborated]);
 
   useEffect(() => {
     const pendingInvite = localStorage.getItem("pendingInvite");
-    const email = localStorage.getItem("userEmail");
+    const email = session?.user?.email?.toLowerCase() || localStorage.getItem("userEmail");
     if (pendingInvite && email) {
       (async () => {
         try {
@@ -458,22 +381,65 @@ export default function Dashboard() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ inviteId: pendingInvite, email }),
           });
-          // const data = await res.json();
           if (res.ok) {
-            // console.log("✅ Pending invite auto-accepted:", data);
             localStorage.removeItem("pendingInvite");
             window.location.href = "/dashboard?refresh=true";
           } else {
-            // console.error("Failed auto-accept invite:", data);.
             toast.error("Failed to accept pending invite");
           }
-        } catch (err) {
-          // console.error("Error auto-accepting invi..te:", err);
+        } catch {
           toast.error("Error accepting pending invite");
         }
       })();
     }
-  }, []);
+  }, [session]);
+
+  const parseTimestampToMs = (raw: unknown): number | null => {
+    if (!raw) return null;
+    if (typeof raw === "object") {
+      const obj = raw as { seconds?: number; _seconds?: number };
+      const seconds = obj.seconds ?? obj._seconds;
+      if (typeof seconds === "number") return seconds * 1000;
+    }
+    if (raw instanceof Date) return raw.getTime();
+    if (typeof raw === "string") {
+      const t = Date.parse(raw);
+      return isNaN(t) ? null : t;
+    }
+    if (typeof raw === "number") return raw;
+    return null;
+  };
+
+  const projectDurations = useMemo(() => {
+    if (!projectStats.completedProjects.length) return [];
+
+    return projectStats.completedProjects.map((proj) => {
+      const created = projectStats.createdProjects.find(
+        (c) => c.projectId === proj.projectId
+      );
+
+      const createdAtMs = parseTimestampToMs(created?.createdAt);
+      const completedAtMs = parseTimestampToMs(proj?.completedAt);
+
+      if (!createdAtMs || !completedAtMs) {
+        return {
+          projectTitle: proj.projectTitle,
+          durationDays: 0,
+        };
+      }
+
+      const durationMs = completedAtMs - createdAtMs;
+      const durationDays = Math.max(
+        0,
+        Math.ceil(durationMs / (1000 * 60 * 60 * 24))
+      );
+
+      return {
+        projectTitle: proj.projectTitle,
+        durationDays,
+      };
+    });
+  }, [projectStats]);
 
   if (status === "loading") return <p>Loading...</p>;
   if (status === "unauthenticated")
@@ -524,15 +490,14 @@ export default function Dashboard() {
       setProjectName("Project 1");
       dialogCloseRef.current?.click();
       toast.success(`Project "${trimmed}" created successfully!`);
-    } catch (err) {
-      // console.error("Create project error:", err);
+    } catch {
       toast.error("Error creating project.");
     } finally {
       setIsSaving(false);
     }
   };
 
-  // ✉️ Send Invite
+  // Send Invite
   const handleSendInvite = async () => {
     if (!inviteEmail) return toast.error("Please enter an email address.");
     if (selectedProjects.length === 0)
@@ -543,215 +508,30 @@ export default function Dashboard() {
 
     setSendingInvite(true);
     try {
-      // Send invite for all selected projects
-      for (const project of selectedProjects) {
-        const res = await fetch("/api/invite/send", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            email: inviteEmail,
-            projectId: project.project_id,
-            projectName: project.name,
-            selectedProjects,
-            senderId,
-          }),
-        });
+      const res = await fetch("/api/invite/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: inviteEmail,
+          selectedProjects,
+          senderId,
+        }),
+      });
 
-        const data = await res.json();
-        if (!res.ok) throw new Error(data?.error || "Failed to send invite");
-      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Failed to send invite");
 
       toast.success(`✅ Invitation sent to ${inviteEmail}`);
       setInviteEmail("");
       setSelectedProjects([]);
       inviteCloseRef.current?.click();
-    } catch (err: any) {
-      // console.error("Invite send error:", err);
-      toast.error(err.message || "Error sending invite.");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "Error sending invite."));
       console.error("Error sending invite:", err);
     } finally {
       setSendingInvite(false);
     }
   };
-
-  function parseTimestampToMs(raw: any): number | null {
-    if (!raw) return null;
-
-    // Firestore Timestamp (canonical)
-    if (typeof raw === "object" && (raw.seconds || raw._seconds)) {
-      const seconds = raw.seconds ?? raw._seconds;
-      return typeof seconds === "number" ? seconds * 1000 : null;
-    }
-
-    // If backend returned Date-like object
-    if (raw instanceof Date) return raw.getTime();
-
-    // If backend returned ISO string
-    if (typeof raw === "string") {
-      const t = Date.parse(raw);
-      return isNaN(t) ? null : t;
-    }
-
-    // number (milliseconds)
-    if (typeof raw === "number") return raw;
-
-    return null;
-  }
-
-  const projectDurations = useMemo(() => {
-    if (!projectStats.completedProjects.length) return [];
-
-    return projectStats.completedProjects.map((proj) => {
-      const created = projectStats.createdProjects.find(
-        (c) => c.projectId === proj.projectId
-      );
-
-      const createdAtMs = parseTimestampToMs(created?.createdAt);
-      const completedAtMs = parseTimestampToMs(proj?.completedAt);
-
-      // If missing timestamps → return 0 days
-      if (!createdAtMs || !completedAtMs) {
-        return {
-          projectTitle: proj.projectTitle,
-          durationDays: 0,
-        };
-      }
-
-      const durationMs = completedAtMs - createdAtMs;
-      const durationDays = Math.max(
-        0,
-        Math.ceil(durationMs / (1000 * 60 * 60 * 24))
-      );
-
-      return {
-        projectTitle: proj.projectTitle,
-        durationDays,
-      };
-    });
-  }, [projectStats]);
-
-  const activityHeatmapData: ActivityDay[] = [
-    {
-      day: "Mon",
-      "Project A": 5,
-      "Project B": 2,
-      "Project C": 0,
-      "Project D": 3,
-    },
-    {
-      day: "Tue",
-      "Project A": 3,
-      "Project B": 1,
-      "Project C": 2,
-      "Project D": 0,
-    },
-    {
-      day: "Wed",
-      "Project A": 4,
-      "Project B": 5,
-      "Project C": 3,
-      "Project D": 2,
-    },
-    {
-      day: "Thu",
-      "Project A": 6,
-      "Project B": 3,
-      "Project C": 1,
-      "Project D": 4,
-    },
-    {
-      day: "Fri",
-      "Project A": 2,
-      "Project B": 0,
-      "Project C": 4,
-      "Project D": 3,
-    },
-    {
-      day: "Sat",
-      "Project A": 1,
-      "Project B": 2,
-      "Project C": 2,
-      "Project D": 1,
-    },
-    {
-      day: "Sun",
-      "Project A": 0,
-      "Project B": 3,
-      "Project C": 1,
-      "Project D": 2,
-    },
-    {
-      day: "Mon",
-      "Project A": 4,
-      "Project B": 4,
-      "Project C": 2,
-      "Project D": 3,
-    },
-    {
-      day: "Tue",
-      "Project A": 2,
-      "Project B": 5,
-      "Project C": 3,
-      "Project D": 4,
-    },
-    {
-      day: "Wed",
-      "Project A": 5,
-      "Project B": 3,
-      "Project C": 4,
-      "Project D": 2,
-    },
-    {
-      day: "Thu",
-      "Project A": 6,
-      "Project B": 4,
-      "Project C": 1,
-      "Project D": 5,
-    },
-    {
-      day: "Fri",
-      "Project A": 3,
-      "Project B": 1,
-      "Project C": 2,
-      "Project D": 0,
-    },
-    {
-      day: "Sat",
-      "Project A": 2,
-      "Project B": 0,
-      "Project C": 3,
-      "Project D": 1,
-    },
-    {
-      day: "Sun",
-      "Project A": 1,
-      "Project B": 3,
-      "Project C": 1,
-      "Project D": 4,
-    },
-  ];
-
-  function getColor(intensity: number) {
-    const max = 6; // maximum possible activity value
-    const scale = intensity / max;
-    if (scale === 0) return "hsl(var(--muted))";
-    return `hsl(var(--chart-1) / ${0.3 + scale * 0.7})`;
-  }
-
-  const projectLists: ProjectName[] = [
-    "Project A",
-    "Project B",
-    "Project C",
-    "Project D",
-  ];
-
-  const projectCompletionPerMonth = [
-    { month: "Jan", completed: 3 },
-    { month: "Feb", completed: 5 },
-    { month: "Mar", completed: 2 },
-    { month: "Apr", completed: 4 },
-    { month: "May", completed: 6 },
-  ];
 
   const langToColorKey: Record<string, string> = {
     JavaScript: "javascript",
@@ -763,8 +543,6 @@ export default function Dashboard() {
     SQL: "sql",
     Others: "others",
   };
-
-  const router = useRouter();
 
   return (
     <div className="flex-1 flex flex-col">
@@ -1235,5 +1013,13 @@ export default function Dashboard() {
         </div>
       </main>
     </div>
+  );
+}
+
+export default function Dashboard() {
+  return (
+    <Suspense fallback={<div className="p-6">Loading dashboard...</div>}>
+      <DashboardContent />
+    </Suspense>
   );
 }

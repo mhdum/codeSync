@@ -1,12 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 
-// Map file extensions → language names
 const extensionToLanguage: Record<string, string> = {
   js: "JavaScript",
   jsx: "JavaScript",
@@ -23,7 +21,6 @@ const extensionToLanguage: Record<string, string> = {
   r: "R",
 };
 
-// Color mapping for the UI
 const languageColorMap: Record<string, string> = {
   Java: "hsl(var(--chart-1))",
   C: "hsl(var(--chart-2))",
@@ -38,6 +35,7 @@ const languageColorMap: Record<string, string> = {
   R: "hsl(var(--chart-5))",
   Others: "hsl(var(--chart-5))",
 };
+
 interface LanguageStat {
   name: string;
   percent: number;
@@ -48,67 +46,58 @@ interface ProjectLanguages {
   languages: LanguageStat[];
 }
 
+interface ApiProjectWithFiles {
+  name?: string;
+  files?: { file_extension?: string }[];
+}
 
 export default function LanguagesUsagePage() {
   const [projectLanguageData, setProjectLanguageData] = useState<ProjectLanguages[]>([]);
 
-  const [userEmail, setUserEmail] = useState<string>("");
-  
-  // replace with session/email
+  useEffect(() => {
+    const fetchLanguages = async (email: string) => {
+      const res = await fetch(`/api/project/files/get?ownerid=${encodeURIComponent(email)}`);
+      if (!res.ok) return;
+      const data: { projects?: ApiProjectWithFiles[] } = await res.json();
 
-   useEffect(() => {
-    const loadStats = async () => {
-      const userEmail = localStorage.getItem("userEmail");
-      if (!userEmail) return;
-      setUserEmail(userEmail);
-      fetchLanguages(userEmail);
+      const formattedProjects: ProjectLanguages[] = [];
+
+      data?.projects?.forEach((project) => {
+        const languageCount: Record<string, number> = {};
+        let totalFiles = 0;
+
+        project?.files?.forEach((file) => {
+          const ext = file.file_extension?.toLowerCase() || "";
+          const lang = extensionToLanguage[ext] || "Others";
+
+          languageCount[lang] = (languageCount[lang] || 0) + 1;
+          totalFiles++;
+        });
+
+        const languagesArray: LanguageStat[] = Object.entries(languageCount).map(
+          ([name, count]) => ({
+            name,
+            percent: totalFiles > 0 ? Math.round((count / totalFiles) * 100) : 0,
+          })
+        );
+
+        formattedProjects.push({
+          project: project.name || "Untitled",
+          languages: languagesArray,
+        });
+      });
+
+      setProjectLanguageData(formattedProjects);
     };
 
-    loadStats();
+    const userEmail = localStorage.getItem("userEmail");
+    if (userEmail) {
+      fetchLanguages(userEmail);
+    }
   }, []);
-
-  useEffect(() => {
-    fetchLanguages(userEmail);
-  }, []);
-
-  // Fetch & transform data
-  const fetchLanguages = async (email: string) => {
-    const res = await fetch(`/api/project/files/get?ownerid=${email}`);
-    const data = await res.json();
-
-    const formattedProjects: any[] = [];
-
-    data?.projects?.forEach((project: any) => {
-      const languageCount: Record<string, number> = {};
-      let totalFiles = 0;
-
-      project?.files?.forEach((file: any) => {
-        const ext = file.file_extension?.toLowerCase();
-        const lang = extensionToLanguage[ext] || "Others";
-
-        languageCount[lang] = (languageCount[lang] || 0) + 1;
-        totalFiles++;
-      });
-
-      const languagesArray = Object.entries(languageCount).map(
-        ([name, count]) => ({
-          name,
-          percent: Math.round((Number(count) / totalFiles) * 100),
-        })
-      );
-
-      formattedProjects.push({
-        project: project.name,
-        languages: languagesArray,
-      });
-    });
-
-    setProjectLanguageData(formattedProjects);
-  };
 
   return (
     <div className="container mx-auto p-6 space-y-10">
-      {/* Page Header */}
       <header className="text-center">
         <h1 className="text-3xl font-bold tracking-tight">
           Language Usage by Project
@@ -120,7 +109,6 @@ export default function LanguagesUsagePage() {
 
       <Separator className="my-8" />
 
-      {/* Grid of Project Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {projectLanguageData.length === 0 && (
           <p className="text-center col-span-full text-muted-foreground">
@@ -144,7 +132,6 @@ export default function LanguagesUsagePage() {
                     className="flex items-center justify-between"
                   >
                     <div className="flex items-center gap-2">
-                      {/* Colored dot */}
                       <div
                         className="w-3 h-3 rounded-full"
                         style={{

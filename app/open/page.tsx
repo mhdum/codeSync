@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,15 +29,20 @@ interface PistonRuntime {
   aliases: string[];
 }
 
+interface Collaborator {
+  email: string;
+  role?: string;
+}
+
 interface ProjectFile {
   id: string;
   file_name: string;
   file_extension: string;
   createdBy: string;
-  createdAt: any;
+  createdAt?: unknown;
 }
 
-export default function ProjectPage() {
+function ProjectPageContent() {
   const router = useRouter();
   const params = useSearchParams();
   const projectId = params.get("projectId");
@@ -50,7 +55,7 @@ export default function ProjectPage() {
   const [creating, setCreating] = useState(false);
   const [files, setFiles] = useState<ProjectFile[]>([]);
 
-  const [collaborators, setCollaborators] = useState<any[]>([]);
+  const [collaborators, setCollaborators] = useState<Collaborator[]>([]);
   const [selectedEditor, setSelectedEditor] = useState<string>("");
 
   const [savingRole, setSavingRole] = useState(false);
@@ -102,9 +107,8 @@ export default function ProjectPage() {
         
 
       setEditingFileId(null);
-    } catch (err: any) {
+    } catch {
       toast.error("Rename Failed ❌");
-        
     } finally {
       setProcessingFileId(null);
     }
@@ -130,10 +134,8 @@ export default function ProjectPage() {
       setFiles((prev) => prev.filter((f) => f.id !== fileId));
 
       toast.success("File Deleted 🗑️");
-       
-    } catch (err: any) {
+    } catch {
       toast.error("Delete Failed ❌");
-        
     } finally {
       setProcessingFileId(null);
     }
@@ -173,8 +175,7 @@ export default function ProjectPage() {
       if (res.ok) {
         setCompleted(true);
       }
-    } catch (err) {
-    
+    } catch {
       toast.error("Failed to mark project as completed.");
     } finally {
       setLoadingComplete(false);
@@ -191,7 +192,7 @@ export default function ProjectPage() {
 
         const allAliases = data.flatMap((runtime) => runtime.aliases);
         setExtensions(allAliases.sort());
-      } catch (error) {
+      } catch {
         toast.error("Failed to load file extensions.");
       } finally {
         setLoading(false);
@@ -212,31 +213,34 @@ export default function ProjectPage() {
         const res = await fetch(`/api/files/get?projectId=${projectId}`);
         const data = await res.json();
         setFiles(data.files || []);
-      } catch (err) {
+      } catch {
         toast.error("Failed to load project files.");
       } finally {
         setLoadingFiles(false);
       }
     };
 
-    const checkStatus = async () => {
-      let url = `/api/project/status/get?projectId=${projectId}`;
-
-      const userEmail = localStorage.getItem("userEmail");
-
-      if (!userEmail) return;
-      if (isAdmin && userEmail) {
-        url += `&userEmail=${userEmail}`;
-      }
-      const res = await fetch(url);
-      const data = await res.json();
-
-      setCompleted(data.completed);
-    };
-    checkStatus();
-
     fetchFiles();
   }, [projectId]);
+
+  useEffect(() => {
+    if (!projectId) return;
+
+    const checkStatus = async () => {
+      let url = `/api/project/status/get?projectId=${projectId}`;
+      const userEmail = localStorage.getItem("userEmail");
+      if (!userEmail) return;
+      if (isAdmin) {
+        url += `&userEmail=${encodeURIComponent(userEmail)}`;
+      }
+      const res = await fetch(url);
+      if (!res.ok) return;
+      const data = await res.json();
+      setCompleted(Boolean(data.completed));
+    };
+
+    checkStatus();
+  }, [projectId, isAdmin]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -329,7 +333,7 @@ export default function ProjectPage() {
           role: user.email === selectedEditor ? "editor" : "viewer",
         }))
       );
-    } catch (err: any) {
+    } catch {
       alert("Something went wrong while updating role.");
     } finally {
       setSavingRole(false);
@@ -384,8 +388,7 @@ export default function ProjectPage() {
       setTimeout(() => {
         toast.success("File Created 🎉");
       }, 200);
-    } catch (err) {
-    
+    } catch {
       toast.error("Failed to create file. ");
     } finally {
       setCreating(false);
@@ -759,5 +762,13 @@ export default function ProjectPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function ProjectPage() {
+  return (
+    <Suspense fallback={<div className="p-6 max-w-5xl mx-auto">Loading project...</div>}>
+      <ProjectPageContent />
+    </Suspense>
   );
 }

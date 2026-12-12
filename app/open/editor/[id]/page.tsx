@@ -1,15 +1,35 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
-import Editor from "@monaco-editor/react";
+import { Suspense, useState, useEffect, useRef, useCallback } from "react";
+import Editor, { OnMount } from "@monaco-editor/react";
 import { Button } from "@/components/ui/button";
 import { useSearchParams } from "next/navigation";
 import { Loader2, Eye, EyeOff, CheckCircle, XCircle } from "lucide-react";
 import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
-import { MonacoBinding } from "y-monaco";
 import * as diff from "diff";
 import { toast } from "sonner";
+import { ChangeProposal } from "@/types/codesync";
+
+type MonacoEditorInstance = Parameters<OnMount>[0];
+
+interface ProposalWithTimestamp extends ChangeProposal {
+  createdAt?: string | number | Date;
+}
+
+interface ProposalStatusInfo {
+  status: string;
+  proposalId?: string;
+  responseMessage?: string;
+}
+
+interface MonacoBindingLike {
+  destroy?: () => void;
+}
+
+interface DisposableLike {
+  dispose: () => void;
+}
 
 function boolFromParam(p: string | null) {
   return p === "true" || p === "1";
@@ -84,7 +104,7 @@ function computeLineChanges(original: string, modified: string) {
 }
 
 /* revertCollaboratorChanges (three-way-aware, block-safe) */
-function revertCollaboratorChanges(currentContent: string, proposal: any): string {
+function revertCollaboratorChanges(currentContent: string, proposal: ChangeProposal): string {
   if (!proposal || proposal.changeType !== "diff" || !proposal.originalContent) {
     return proposal?.originalContent ?? currentContent;
   }
@@ -184,7 +204,7 @@ function revertCollaboratorChanges(currentContent: string, proposal: any): strin
   return result;
 }
 
-export default function ProjectEditorPage() {
+function ProjectEditorContent() {
   const params = useSearchParams();
   const filename = params.get("filename") || "untitled";
   const extension = params.get("extension") || "js";
@@ -201,8 +221,8 @@ export default function ProjectEditorPage() {
   const [isRunning, setIsRunning] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [sessionActive, setSessionActive] = useState<boolean>(false);
-  const [proposals, setProposals] = useState<any[]>([]);
-  const [userProposalStatus, setUserProposalStatus] = useState<any | null>(null);
+  const [proposals, setProposals] = useState<ProposalWithTimestamp[]>([]);
+  const [userProposalStatus, setUserProposalStatus] = useState<ProposalStatusInfo | null>(null);
   const [originalContent, setOriginalContent] = useState<string>("");
   const [currentContent, setCurrentContent] = useState<string>("");
   const [showDiff, setShowDiff] = useState(false);
@@ -210,32 +230,34 @@ export default function ProjectEditorPage() {
   const [editorContent, setEditorContent] = useState<string>(""); // used for diffs/UI, not as controlled editor value
   const [inputArgs, setInputArgs] = useState("");
 
-  const editorRef = useRef<any>(null);
+  const editorRef = useRef<MonacoEditorInstance | null>(null);
   const ydocRef = useRef<Y.Doc | null>(null);
   const providerRef = useRef<WebsocketProvider | null>(null);
   const yTextRef = useRef<Y.Text | null>(null);
-  const bindingRef = useRef<any>(null);
+  const bindingRef = useRef<MonacoBindingLike | null>(null);
   const saveTimeout = useRef<NodeJS.Timeout | null>(null);
   const proposeTimeout = useRef<NodeJS.Timeout | null>(null);
-  const proposeListenerRef = useRef<any>(null);
+  const proposeListenerRef = useRef<DisposableLike | null>(null);
   const [isLeader, setIsLeader] = useState(false);
+  const isLeaderRef = useRef(false);
+  const currentContentRef = useRef("");
+  const originalContentRef = useRef("");
+  const editorContentRef = useRef("");
   const lastProposedContent = useRef<string>("");
   const sessionStartContent = useRef<string>("");
   const seededRef = useRef<boolean>(false);
 
-  // const remoteDecorationsRef = useRef<Map<number, string[]>>(new Map());
-  // const remoteWidgetsRef = useRef<Map<number, any>>(new Map());
-  // const remoteColorsRef = useRef<Map<number, string>>(new Map());
+  useEffect(() => {
+    currentContentRef.current = currentContent;
+  }, [currentContent]);
 
+  useEffect(() => {
+    originalContentRef.current = originalContent;
+  }, [originalContent]);
 
-
-  const pickColorFor = (idOrEmail: string) => {
-    // deterministic hash -> color
-    let hash = 0;
-    for (let i = 0; i < idOrEmail.length; i++) hash = (hash << 5) - hash + idOrEmail.charCodeAt(i);
-    const color = `#${((hash >>> 0) & 0xffffff).toString(16).padStart(6, "0")}`;
-    return color;
-  };
+  useEffect(() => {
+    editorContentRef.current = editorContent;
+  }, [editorContent]);
 
 
   // const upsertOverlayWidget = (
@@ -345,8 +367,7 @@ export default function ProjectEditorPage() {
         lastProposedContent.current = content;
         sessionStartContent.current = content;
         // console.log("📥 Initial content loaded", fileId);
-      } catch (err) {
-        // console.error("❌ Error loading file content:", err);
+      } catch {
         toast.error("Failed to load file content.");
         const fallback = "// Start coding here...";
         if (cancelled) return;
@@ -387,18 +408,22 @@ export default function ProjectEditorPage() {
 
     // console.log("✅ Initializing Yjs room for file:", fileId);
 
+    const wsBase = process.env.NEXT_PUBLIC_YJS_WS_URL;
+    if (!wsBase) {
+      return;
+    }
+
     const ydoc = new Y.Doc();
     ydocRef.current = ydoc;
 
     const provider = new WebsocketProvider(
-      `${process.env.NEXT_PUBLIC_YJS_WS_URL}/collaboration/${fileId}`,
+      `${wsBase}/collaboration/${fileId}`,
       "",
       ydoc
     );
     providerRef.current = provider;
 
-    provider.on("status", (ev: any) => {
-      // console.log("🔌 y-websocket status:", ev.status);
+    provider.on("status", (ev: { status: string }) => {
       setYjsConnected(ev.status === "connected");
     });
 
@@ -418,25 +443,21 @@ export default function ProjectEditorPage() {
           name: userEmail.split("@")[0],
         },
       });
-    } catch (e) {
-      // console.warn("awareness set failed", e);
+    } catch {
       toast.warning("Failed to set user awareness info.");
     }
 
     const yText = ydoc.getText("monaco");
     yTextRef.current = yText;
 
-    const initialToSeed = currentContent ?? originalContent ?? "// Start coding here...";
-    const onSync = (isSynced: boolean) => {
+    const initialToSeed = currentContentRef.current || originalContentRef.current || "// Start coding here...";
+    const onSync = () => {
       try {
-        // console.log("🔁 provider sync:", isSynced, "yText length:", yText.length);
         if (!seededRef.current) {
           if (yText.length === 0 && initialToSeed) {
             try {
               yText.insert(0, initialToSeed);
-              // console.log("📝 seeded Y.Text (post-sync) with initial content");
-            } catch (e) {
-              // console.warn("seed insert failed", e);
+            } catch {
               toast.warning("Failed to seed initial content.");
             }
           } else {
@@ -444,29 +465,25 @@ export default function ProjectEditorPage() {
             if (remote) {
               setCurrentContent(remote);
               setEditorContent(remote);
-              // don't directly set editor.value here — MonacoBinding will sync editor model
             }
           }
           seededRef.current = true;
         }
-      } catch (e) {
-        // console.error("onSync handler error", e);
+      } catch {
         toast.error("Error during Yjs sync.");
       }
     };
 
     try {
       provider.on("sync", onSync);
-    } catch (e) {
+    } catch {
       setTimeout(() => {
         if (!seededRef.current) {
           if (yText.length === 0 && initialToSeed) {
             try {
               yText.insert(0, initialToSeed);
               seededRef.current = true;
-              // console.log("📝 seeded Y.Text (fallback timeout)");
-            } catch (err) {
-              // console.warn("fallback seed failed", err);
+            } catch {
               toast.warning("Failed to seed initial content.");
             }
           } else {
@@ -484,35 +501,46 @@ export default function ProjectEditorPage() {
     const onYdocUpdate = () => {
       try {
         const txt = yTextRef.current?.toString() ?? "";
-        // update state for UI/diff use; MonacoBinding will update editor model directly
         setCurrentContent(txt);
         setEditorContent(txt);
-      } catch (e) { }
+      } catch {
+        // ignore update sync read error
+      }
     };
     ydoc.on("update", onYdocUpdate);
 
     const awareness = provider.awareness;
     const electLeader = () => {
-      const states = Array.from(awareness.getStates().values()) as any[];
+      const states = Array.from(awareness.getStates().values()) as Array<{
+        clientId?: number;
+        user?: { isAdmin?: boolean };
+      }>;
       const clients = states.filter(Boolean);
       if (clients.length === 0) {
+        isLeaderRef.current = true;
         setIsLeader(true);
         return;
       }
       const adminClient = clients.find((c) => c.user?.isAdmin);
       if (adminClient) {
-        setIsLeader(ydoc.clientID === adminClient.clientId);
+        const leader = ydoc.clientID === adminClient.clientId;
+        isLeaderRef.current = leader;
+        setIsLeader(leader);
       } else {
-        const ids = clients.map((c) => c.clientId).filter(Boolean);
-        const min = Math.min(...ids);
-        setIsLeader(ydoc.clientID === min);
+        const ids = clients
+          .map((c) => c.clientId)
+          .filter((id): id is number => typeof id === "number");
+        const min = ids.length ? Math.min(...ids) : ydoc.clientID;
+        const leader = ydoc.clientID === min;
+        isLeaderRef.current = leader;
+        setIsLeader(leader);
       }
     };
     awareness.on("update", electLeader);
     electLeader();
 
     const onAutoSave = () => {
-      if (!isLeader) return;
+      if (!isLeaderRef.current) return;
       const content = yTextRef.current?.toString() ?? "";
       if (saveTimeout.current) clearTimeout(saveTimeout.current);
       saveTimeout.current = setTimeout(async () => {
@@ -524,9 +552,7 @@ export default function ProjectEditorPage() {
             body: JSON.stringify({ content }),
           });
           setOriginalContent(content);
-          // console.log("💾 Autosaved file content (leader)");
-        } catch (err) {
-          // console.error("autosave error", err);
+        } catch {
           toast.error("Autosave failed.");
         } finally {
           setIsSaving(false);
@@ -559,62 +585,61 @@ export default function ProjectEditorPage() {
       yTextRef.current = null;
       if (bindingRef.current) {
         try {
-          (bindingRef.current as any).destroy?.();
-        } catch (e) { }
+          bindingRef.current.destroy?.();
+        } catch {
+          // ignore cleanup error
+        }
         bindingRef.current = null;
       }
       seededRef.current = false;
-      // console.log("🧹 Yjs cleaned for file:", fileId);
     };
   }, [fileId, isAdmin, isViewer, isEditor, sessionActive]);
 
-  // Create MonacoBinding
+  // Create MonacoBinding (dynamic client import avoids SSR window error)
   useEffect(() => {
     const editor = editorRef.current;
     const yText = yTextRef.current;
     const provider = providerRef.current;
 
-
-
     if (!editor || !yText || !provider) return;
     if (bindingRef.current) return;
     const awareness = provider.awareness;
     if (!awareness) return;
-    try {
-      const model = editor.getModel();
-      if (!model) {
-        // console.warn("No model to bind yet");
-        return;
-      }
 
-      bindingRef.current = new MonacoBinding(yText, model, new Set([editor]), provider.awareness);
-      // console.log("✅ MonacoBinding created");
+    let cancelled = false;
+    (async () => {
+      try {
+        const model = editor.getModel();
+        if (!model || cancelled) return;
 
-      const yjsVal = yText.toString();
-      // only set editor value if different to avoid cursor jumps
-      if (yjsVal && editor.getValue() !== yjsVal) {
-        try {
-          editor.setValue(yjsVal);
-        } catch (e) {
-          // console.warn("editor.setValue after binding failed", e);
-          toast.warning("Failed to set editor content after binding.");
+        const { MonacoBinding } = await import("y-monaco");
+        if (cancelled || bindingRef.current) return;
+
+        bindingRef.current = new MonacoBinding(yText, model, new Set([editor]), awareness);
+
+        const yjsVal = yText.toString();
+        if (yjsVal && editor.getValue() !== yjsVal) {
+          try {
+            editor.setValue(yjsVal);
+          } catch {
+            toast.warning("Failed to set editor content after binding.");
+          }
         }
+      } catch {
+        toast.error("Failed to create editor binding.");
       }
+    })();
 
-      return () => {
-        try {
-          (bindingRef.current as any)?.destroy?.();
-        } catch (e) {
-          // console.warn("binding destroy error", e);
-          toast.warning("Failed to destroy editor binding.");
-        } finally {
-          bindingRef.current = null;
-        }
-      };
-    } catch (err) {
-      // console.error("Failed to create MonacoBinding:", err);
-      toast.error("Failed to create editor binding.");
-    }
+    return () => {
+      cancelled = true;
+      try {
+        bindingRef.current?.destroy?.();
+      } catch {
+        toast.warning("Failed to destroy editor binding.");
+      } finally {
+        bindingRef.current = null;
+      }
+    };
   }, [yjsConnected, fileId]);
 
   // useEffect(() => {
@@ -742,26 +767,21 @@ export default function ProjectEditorPage() {
 
   // Editor mount handler
   const handleEditorMount = useCallback(
-    (editor: any) => {
-      // console.log("📝 Editor mounted");
+    (editor: MonacoEditorInstance) => {
       editorRef.current = editor;
 
-      // set initial content only if editor is empty to avoid overwriting user's typing
       try {
         const currentVal = editor.getValue?.() ?? "";
-        if (!currentVal && editorContent) {
-          editor.setValue(editorContent);
+        if (!currentVal && editorContentRef.current) {
+          editor.setValue(editorContentRef.current);
         }
-      } catch (e) {
-        // console.warn("initial setValue failed", e);
+      } catch {
         toast.warning("Failed to set initial editor content.");
       }
 
-      // compute edit permissions: admin always can edit, editors can edit only during session
       const canEdit = isAdmin || (isEditor && sessionActive);
       editor.updateOptions({ readOnly: !canEdit, minimap: { enabled: true } });
 
-      // only attach propose listener for editors (not viewer) when NOT in realtime session
       if (isEditor && !isAdmin && !sessionActive) {
         if (proposeListenerRef.current) {
           try {
@@ -769,12 +789,11 @@ export default function ProjectEditorPage() {
           } catch { }
         }
         proposeListenerRef.current = editor.onDidChangeModelContent(() => {
-          // do NOT call editor.setValue here — this is the user's typing
           const content = editor.getValue();
-          setEditorContent(content); // used for diffs/UI only
+          setEditorContent(content);
           if (proposeTimeout.current) clearTimeout(proposeTimeout.current);
           proposeTimeout.current = setTimeout(() => {
-            // noop - you can trigger something here if required
+            // debounce window for editor state sync
           }, 800);
         });
       } else {
@@ -793,40 +812,7 @@ export default function ProjectEditorPage() {
           try {
             const model = editor.getModel();
             if (!model) return;
-            // bindingRef.current = new MonacoBinding(
-            //   yText,
-            //   model,
-            //   new Set([editor]),
-            //   provider.awareness
-            // );
-
             const awareness = provider.awareness;
-            // console.log("✅ Immediate MonacoBinding created after mount");
-            // editor.onDidChangeCursorPosition((e: any) => {
-            //   awareness.setLocalStateField("cursor", {
-            //     anchor: model.getOffsetAt(e.position),
-            //     head: model.getOffsetAt(e.position),
-            //     name: localStorage.getItem("userEmail") || "unknown",
-            //     color: "#" + Math.floor(Math.random() * 16777215).toString(16),
-            //   });
-            // });
-
-
-            // editor.onDidChangeCursorPosition((e: any) => {
-            //   const email = localStorage.getItem("userEmail") || "U";
-            //   const initial = email.charAt(0).toUpperCase();
-            //   console.log("🖋️ updating cursor position for", initial);
-            //   awareness.setLocalStateField("cursor", {
-            //     anchor: model.getOffsetAt(e.position),
-            //     head: model.getOffsetAt(e.position),
-            //     user: {
-            //       name: initial,
-            //       color: "#8282eaff",
-            //     },
-            //   });
-            // });
-
-            // Run ONCE after provider is ready
             const email = localStorage.getItem("userEmail") || "U";
             const initial = email.charAt(0).toUpperCase();
 
@@ -834,18 +820,13 @@ export default function ProjectEditorPage() {
               name: initial,
               color: "#8282eaff",
             });
-            // clear cursor when user leaves the page
-            window.addEventListener("beforeunload", () => {
-              awareness.setLocalStateField("cursor", null);
-            });
-          } catch (e) {
-            // console.warn("Immediate binding failed", e);
+          } catch {
             toast.warning("Failed to create editor binding.");
           }
         }, 50);
       }
     },
-    [editorContent, isAdmin, isViewer, isEditor, sessionActive]
+    [isAdmin, isEditor, sessionActive]
   );
 
   // Submit proposal with changes
@@ -879,11 +860,9 @@ export default function ProjectEditorPage() {
         lastProposedContent.current = finalContent;
         // console.log("✅ proposal saved id:", json.id);
       } else {
-        // console.error("❌ proposal failed", await res.text());
         toast.error("Failed to submit proposal.");
       }
-    } catch (err) {
-      // console.error("❌ proposal error", err);
+    } catch {
       toast.error("Error submitting proposal.");
     }
   };
@@ -892,8 +871,7 @@ export default function ProjectEditorPage() {
   const startSession = async () => {
     try {
       if (!isEditor || isAdmin) {
-        // console.warn("startSession: user not allowed to start session");
-        toast
+        toast.warning("Only assigned editors can start a session.");
         return;
       }
 
@@ -909,30 +887,25 @@ export default function ProjectEditorPage() {
 
       if (yjsReady && yTextRef.current) {
         authoritativeBase = yTextRef.current.toString();
-        // console.log("startSession: using yText as authoritative base (length)", authoritativeBase.length);
       } else {
         try {
           const fileRes = await fetch(`/api/files/${fileId}`);
           if (fileRes.ok) {
             const fileData = await fileRes.json();
             authoritativeBase = fileData?.content ?? "";
-            // console.log("startSession: fe.tched server file as fallback (length)", authoritativeBase.length);
             if (yTextRef.current && yTextRef.current.length === 0 && authoritativeBase) {
               try {
                 yTextRef.current.insert(0, authoritativeBase);
                 seededRef.current = true;
-              } catch (e) {
-                // console.warn("seed yText fallback failed", e);
+              } catch {
                 toast.warning("Failed to seed initial content.");
               }
             }
           } else {
-            // console.warn("startSession: fetch server file failed; will use editor value");
             toast.warning("Failed to fetch latest file content.");
             authoritativeBase = editorRef.current?.getValue?.() ?? currentContent;
           }
-        } catch (e) {
-          // console.warn("startSession: error fetching server file", e);
+        } catch {
           authoritativeBase = editorRef.current?.getValue?.() ?? currentContent;
         }
       }
@@ -942,12 +915,10 @@ export default function ProjectEditorPage() {
       setCurrentContent(sessionStartContent.current);
       setOriginalContent((prev) => prev || sessionStartContent.current);
       try {
-        // only set value if different
         if (editorRef.current?.getValue?.() !== sessionStartContent.current) {
           editorRef.current?.setValue(sessionStartContent.current);
         }
-      } catch (e) {
-        // console.warn("editor setValue failed", e);
+      } catch {
         toast.warning("Failed to set editor content.");
       }
 
@@ -958,9 +929,7 @@ export default function ProjectEditorPage() {
             yTextRef.current.delete(0, yTextRef.current.length);
             yTextRef.current.insert(0, sessionStartContent.current);
             seededRef.current = true;
-            // console.log("startSession: synced yText to authoritative base");
-          } catch (e) {
-            // console.warn("startSession: syncing yText failed", e);
+          } catch {
             toast.warning("Failed to sync collaborative content.");
           }
         }
@@ -975,10 +944,7 @@ export default function ProjectEditorPage() {
       try {
         editorRef.current?.updateOptions({ readOnly: false });
       } catch { }
-
-      // console.log("✅ session started and base established (length):", sessionStartContent.current.length);
-    } catch (e) {
-      // console.error("❌ start session failed", e);
+    } catch {
       toast.error("Failed to start editing session.");
       setSessionActive(true);
       try {
@@ -990,7 +956,6 @@ export default function ProjectEditorPage() {
   const endSession = async () => {
     try {
       if (!isEditor || isAdmin) {
-        // console.warn("endSession: user not allowed to end session");
         toast.warning("You are not allowed to end the session.");
         return;
       }
@@ -1013,14 +978,8 @@ export default function ProjectEditorPage() {
       if (hasChanges && isNewProposal) {
         await submitProposal(finalContent);
         lastProposedContent.current = finalContent;
-        // console.log("✅ session ended with changes - proposal submitted");
-      } else if (!hasChanges) {
-        // console.log("ℹ️ no changes made during session - skipping proposal");
-      } else {
-        // console.log("ℹ️ same content already proposed - skipping duplicate");
       }
-    } catch (e) {
-      // console.error("❌ end session failed", e);
+    } catch {
       toast.error("Failed to end editing session.");
     }
   };
@@ -1118,17 +1077,18 @@ export default function ProjectEditorPage() {
         const json = await res.json();
         if (cancelled) return;
 
-        const unique = (json.proposals || []).filter((p: any, idx: number, arr: any[]) => {
-          const isUniqueId = idx === arr.findIndex((q: any) => q.id === p.id);
-          const isUniqueContent =
-            idx ===
-            arr.findIndex((q: any) => q.originalContent === p.originalContent && q.content === p.content);
-          return isUniqueId && isUniqueContent;
-        });
+        const unique = ((json.proposals || []) as ProposalWithTimestamp[]).filter(
+          (p, idx, arr) => {
+            const isUniqueId = idx === arr.findIndex((q) => q.id === p.id);
+            const isUniqueContent =
+              idx ===
+              arr.findIndex((q) => q.originalContent === p.originalContent && q.content === p.content);
+            return isUniqueId && isUniqueContent;
+          }
+        );
 
         setProposals(unique);
-      } catch (e) {
-        // console.error("Failed to fetch proposals", e);
+      } catch {
         toast.error("Failed to fetch proposals.");
       }
     };
@@ -1199,7 +1159,6 @@ export default function ProjectEditorPage() {
 
                 // console.log("❌ Proposal rejected (collaborator) - smart revert applied.");
               } else {
-                // console.warn("Could not fetch proposal object for rejection; reverting to session start as fallback.");
                 toast.warning("Failed to fetch proposal for rejection; reverting to session start.");
                 if (editorRef.current) {
                   editorRef.current.setValue(sessionStartContent.current);
@@ -1207,14 +1166,12 @@ export default function ProjectEditorPage() {
                   setCurrentContent(sessionStartContent.current);
                 }
               }
-            } catch (err) {
-              // console.error("Error handling rejection for collaborator:", err);
+            } catch {
               toast.error("Error processing proposal rejection.");
             }
           }
         }
-      } catch (e) {
-        // console.error("checkStatus failed", e);
+      } catch {
         toast.error("Failed to check proposal status.");
       }
     };
@@ -1228,7 +1185,7 @@ export default function ProjectEditorPage() {
   }, [userProposalStatus, fileId, isAdmin, isViewer, currentContent]);
 
   // Approve & Reject functions
-  const approveProposal = async (proposal: any) => {
+  const approveProposal = async (proposal: ProposalWithTimestamp) => {
     try {
       const reviewerEmail = localStorage.getItem("userEmail") || "admin";
       let contentToApply = proposal.content;
@@ -1249,7 +1206,6 @@ export default function ProjectEditorPage() {
       const collaboratorId = proposal.proposerId ?? proposal.proposerEmail ?? "unknown";
       const collaboratorEmail = proposal.proposerEmail ?? proposal.proposerId ?? null;
 
-      // Ensure "changes" is present and in the expected shape
       const changesPayload = proposal.changes ?? computeLineChanges(proposal.originalContent ?? "", proposal.content ?? "");
 
       const versionRes = await fetch("/api/version-control/create", {
@@ -1258,19 +1214,17 @@ export default function ProjectEditorPage() {
         body: JSON.stringify({
           projectId,
           fileId,
-
           collaboratorId,
           collaboratorEmail,
-
           originalContent: proposal.originalContent ?? "",
           finalContent: proposal.content ?? "",
-
           changes: changesPayload,
           proposalId: proposal.id,
         }),
       });
-
-
+      if (!versionRes.ok) {
+        toast.warning("Proposal approved, but failed to record version snapshot.");
+      }
 
       if (yTextRef.current) {
         yTextRef.current.delete(0, yTextRef.current.length);
@@ -1282,15 +1236,12 @@ export default function ProjectEditorPage() {
       setEditorContent(contentToApply);
       setProposals((prev) => prev.filter((p) => p.id !== proposal.id));
       if (editorRef.current && editorRef.current.getValue() !== contentToApply) editorRef.current.setValue(contentToApply);
-
-      // console.log("✅ Proposal approved and changes applied");
-    } catch (e) {
-      // console.error("approve failed", e);
+    } catch {
       toast.error("Failed to approve proposal.");
     }
   };
 
-  const rejectProposal = async (proposal: any) => {
+  const rejectProposal = async (proposal: ProposalWithTimestamp) => {
     try {
       const reviewerEmail = localStorage.getItem("userEmail") || "admin";
       const reason = prompt("Reason for rejection (optional):") || "";
@@ -1321,9 +1272,7 @@ export default function ProjectEditorPage() {
       if (editorRef.current) editorRef.current.setValue(contentAfterRejection);
 
       setProposals((prev) => prev.filter((p) => p.id !== proposal.id));
-      // console.log("❌ Proposal rejected - only collaborator's changes removed, admin changes preserved");
-    } catch (e) {
-      // console.error("reject failed", e);
+    } catch {
       toast.error("Failed to reject proposal.");
     }
   };
@@ -1342,13 +1291,12 @@ export default function ProjectEditorPage() {
           language: extension,
           version: "*",
           files: [{ name: filename, content: code }],
-          stdin: inputArgs,       // 👈 THIS LINE
+          stdin: inputArgs,
         }),
       });
       const result = await res.json();
       setOutput(result.run?.output || "No output");
-    } catch (err) {
-      // console.error("Run error", err);
+    } catch {
       toast.error("Error running code.");
       setOutput("Error running code");
     } finally {
@@ -1453,12 +1401,14 @@ export default function ProjectEditorPage() {
                     <div key={proposal.id} className="bg-gray-800 p-3 rounded-lg border border-gray-600">
                       <div className="flex justify-between items-start mb-2">
                         <div className="text-xs text-gray-400">From: {proposal.proposerEmail || proposal.proposerId}</div>
-                        <div className="text-xs text-gray-500">{new Date(proposal.createdAt).toLocaleString()}</div>
+                        <div className="text-xs text-gray-500">
+                          {proposal.createdAt ? new Date(proposal.createdAt).toLocaleString() : ""}
+                        </div>
                       </div>
 
                       <div className="mb-3">
                         <div className="text-xs text-gray-400 mb-1">Changes Made:</div>
-                        <DiffViewer original={proposal.originalContent} modified={proposal.content} />
+                        <DiffViewer original={proposal.originalContent ?? null} modified={proposal.content} />
                       </div>
 
                       <div className="flex gap-2 mt-3">
@@ -1504,5 +1454,19 @@ export default function ProjectEditorPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function ProjectEditorPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex items-center justify-center h-screen bg-gray-900 text-white">
+          Loading editor...
+        </div>
+      }
+    >
+      <ProjectEditorContent />
+    </Suspense>
   );
 }

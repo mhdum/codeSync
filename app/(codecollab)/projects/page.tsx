@@ -60,9 +60,7 @@ export default function Projects() {
 
       const data = await res.json();
       setProjects(data.projects || []);
-    } catch (err) {
-      // console.error(err);
-      // alert("Failed to fetch projects");
+    } catch {
       toast.error("Failed to fetch projects");
     } finally {
       setLoading(false);
@@ -75,6 +73,12 @@ export default function Projects() {
 
   // --- Create Project ---
   const handleSaveProject = async () => {
+    const trimmedName = newProjectName.trim();
+    if (!trimmedName) {
+      toast.error("Project name is required");
+      return;
+    }
+
     setIsSaving(true);
     const ownerid = localStorage.getItem("userEmail");
 
@@ -82,7 +86,7 @@ export default function Projects() {
       const res = await fetch("/api/project/create", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newProjectName, ownerid }),
+        body: JSON.stringify({ name: trimmedName, ownerid }),
       });
       const data = await res.json();
 
@@ -91,9 +95,7 @@ export default function Projects() {
       setOpen(false);
       setNewProjectName("");
       fetchProjects();
-    } catch (err) {
-      // console.error(err);
-      // alert("Error creating project");
+    } catch {
       toast.error("Error creating project");
     } finally {
       setIsSaving(false);
@@ -118,13 +120,11 @@ export default function Projects() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
 
-      // alert("Collaborators removed");
       toast.success("Collaborators removed");
       setCollabDialogOpen(false);
 
       fetchProjects();
-    } catch (err) {
-      // alert("Error removing collaborators");
+    } catch {
       toast.error("Error removing collaborators");
     } finally {
       setRemoving(false);

@@ -1,10 +1,9 @@
-// app/accept-invite/page.tsx
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
-export default function AcceptInvitePage() {
+function AcceptInviteContent() {
   const searchParams = useSearchParams();
   const inviteId = searchParams.get("inviteId");
   const [message, setMessage] = useState("Loading invitation...");
@@ -19,9 +18,8 @@ export default function AcceptInvitePage() {
       }
 
       if (!email) {
-        // Save pending invite and redirect to login
         localStorage.setItem("pendingInvite", inviteId);
-        window.location.href = "/";
+        window.location.href = "/login";
         return;
       }
 
@@ -35,18 +33,15 @@ export default function AcceptInvitePage() {
         const data = await res.json();
 
         if (!res.ok) {
-          // console.error("Invite accept failed:", data);
           setMessage(`❌ ${data.error || "Failed to accept invitation."}`);
           return;
         }
 
         setMessage("🎉 Invitation accepted! Redirecting...");
-        // Add a small delay before redirect
         setTimeout(() => {
           window.location.href = "/dashboard?refresh=true";
         }, 1200);
-      } catch (err) {
-        // console.error("Accept error:", err);
+      } catch {
         setMessage("Error accepting invitation.");
       }
     };
@@ -58,5 +53,19 @@ export default function AcceptInvitePage() {
     <div className="min-h-screen flex items-center justify-center">
       <p className="text-xl text-center px-4">{message}</p>
     </div>
+  );
+}
+
+export default function AcceptInvitePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center">
+          <p className="text-xl text-center px-4">Loading invitation...</p>
+        </div>
+      }
+    >
+      <AcceptInviteContent />
+    </Suspense>
   );
 }

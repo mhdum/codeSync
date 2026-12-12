@@ -61,13 +61,17 @@ export default function SideBar() {
     }
   }, [status, session]);
 
-  // Fetch profile and projects
+  // Fetch profile when authenticated
   useEffect(() => {
-    const email = localStorage.getItem("userEmail");
-    if (!email) return;
-    const fetchProfile = async () => {
-      if (!email) return;
+    if (status === "loading") return;
 
+    const email = session?.user?.email || localStorage.getItem("userEmail");
+    if (!email) {
+      setLoadingProfile(false);
+      return;
+    }
+
+    const fetchProfile = async () => {
       try {
         const res = await fetch(
           `/api/profile/get?email=${encodeURIComponent(email)}`
@@ -82,31 +86,8 @@ export default function SideBar() {
       }
     };
 
-    // const fetchProjects = async () => {
-    //   const ownerid = localStorage.getItem("userEmail");
-    //   if (!ownerid) return;
-
-    //   try {
-    //     const res = await fetch(`/api/project/get?ownerid=${encodeURIComponent(ownerid)}`);
-    //     if (!res.ok) return;
-    //     const data = await res.json();
-    //     if (Array.isArray(data.projects)) {
-    //       const projectsWithDate = data.projects.map((proj: any) => ({
-    //         ...proj,
-    //         createdAt: proj.createdAt?.seconds ? new Date(proj.createdAt.seconds * 1000) : new Date(),
-    //       }));
-    //       setProjects(projectsWithDate);
-    //     }
-    //   } catch (err) {
-    //     console.error("Error fetching projects:", err);
-    //   } finally {
-    //     setLoadingProjects(false);
-    //   }
-    // };
-
     fetchProfile();
-    // fetchProjects();
-  }, []);
+  }, [status, session]);
 
   if (status === "loading") return <p>Loading...</p>;
   if (status === "unauthenticated")
@@ -198,8 +179,8 @@ export default function SideBar() {
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild>
-              <Link href="/profile" className="w-full">
-                Profile
+              <Link href="/settings" className="w-full">
+                Settings
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem>

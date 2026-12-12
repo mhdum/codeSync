@@ -1,6 +1,6 @@
 "use client";
 
-import { ReactNode, useEffect, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { SessionProvider, useSession } from "next-auth/react";
 
@@ -8,57 +8,51 @@ interface Props {
   children: ReactNode;
 }
 
+const PUBLIC_ROUTES = ["/", "/login", "/signup", "/invite/accept"];
+
 function RedirectLogic({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const {  status } = useSession();
+  const { data: session, status } = useSession();
   const [checking, setChecking] = useState(true);
-  const [redirecting, setRedirecting] = useState(false);
+  const redirectingRef = useRef(false);
 
   useEffect(() => {
-    const localUserEmail =
-      typeof window !== "undefined" ? localStorage.getItem("userEmail") : null;
-    
-    // console.log(`loading status ${status}`);
+    redirectingRef.current = false;
+  }, [pathname]);
 
+  useEffect(() => {
     if (status === "loading") return;
 
-    // Redirect unauthenticated users to login
-    if (
-      status === "unauthenticated"
-      
-      //  &&  !localUserEmail 
-      
-      // && pathname !== "/login"
-    ) {
-      console.log("pusing user to home ... ");
-      if (!redirecting) {
-        setRedirecting(true);
-        router.push("/"); // trigger redirect
+    if (status === "authenticated" && session?.user?.email && typeof window !== "undefined") {
+      localStorage.setItem("userEmail", session.user.email.toLowerCase());
+    }
+
+    const isPublicRoute = PUBLIC_ROUTES.includes(pathname);
+
+    if (status === "unauthenticated" && !isPublicRoute) {
+      if (!redirectingRef.current) {
+        redirectingRef.current = true;
+        router.push("/login");
       }
-      // router.push("/");
       return;
     }
 
-    // Redirect authenticated users from root "/" to dashboard
     if (
       status === "authenticated" &&
-      localUserEmail 
-
-      // && (pathname === "/" || pathname === "/login")
-      
+      (pathname === "/" || pathname === "/login" || pathname === "/signup")
     ) {
-      if (!redirecting) {
-        setRedirecting(true);
+      if (!redirectingRef.current) {
+        redirectingRef.current = true;
         router.push("/dashboard");
       }
       return;
     }
 
     setChecking(false);
-  }, [status, router, pathname]);
+  }, [status, session, router, pathname]);
 
-  if (checking && status === "loading" && !redirecting) {
+  if (checking && status === "loading") {
     return (
       <div className="flex items-center justify-center min-h-screen">
         Loading...

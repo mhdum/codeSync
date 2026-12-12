@@ -35,20 +35,23 @@ export default function LoginForm() {
       return;
     }
 
+    if (typeof window !== "undefined") {
+      localStorage.setItem("userEmail", email.toLowerCase());
+    }
+
     const pendingInvite = localStorage.getItem("pendingInvite");
 
     if (pendingInvite) {
       localStorage.removeItem("pendingInvite");
 
       try {
-        const apiRes = await fetch("/api/invite", {
+        const apiRes = await fetch("/api/invite/accept", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ pendingInvite, email }),
+          body: JSON.stringify({ inviteId: pendingInvite, email }),
         });
 
-        const data = await apiRes.json();
-        if (!data.success) {
+        if (!apiRes.ok) {
           toast.error(
             "You have a pending invitation that could not be processed."
           );
@@ -118,6 +121,7 @@ export default function LoginForm() {
 
         <div className="flex flex-col sm:flex-row gap-4">
           <Button
+            type="button"
             variant="outline"
             className="flex-1 flex items-center justify-center gap-2"
             onClick={handleGoogleLogin}
@@ -139,6 +143,7 @@ export default function LoginForm() {
           </Button>
 
           <Button
+            type="button"
             variant="outline"
             className="flex-1 flex items-center justify-center gap-2"
             onClick={handleGithubLogin}
@@ -157,7 +162,7 @@ export default function LoginForm() {
           </Button>
         </div>
         <div className="mx-auto w-[80%] my-2 text-muted-foreground">
-          Don't have an account?
+          Don&apos;t have an account?
           <Link href="/signup" className="px-2 underline text-primary">
             Sign Up
           </Link>

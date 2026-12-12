@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { ArrowLeft } from "lucide-react";
@@ -21,7 +21,7 @@ interface VersionItem {
   };
 }
 
-export default function VersionHistoryPage() {
+function VersionHistoryContent() {
   const params = useSearchParams();
   const router = useRouter();
   const projectId = params.get("projectId");
@@ -31,7 +31,10 @@ export default function VersionHistoryPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (!projectId) return;
+    if (!projectId) {
+      setLoading(false);
+      return;
+    }
 
     const fetchVersions = async () => {
       try {
@@ -152,7 +155,7 @@ export default function VersionHistoryPage() {
                 </span>
               </div>
 
-              <div className="mt-4 text-sm font-mono bg-gray-50 p-3 rounded space-y-2">
+              <div className="mt-4 text-sm font-mono bg-gray-50 dark:bg-gray-900 p-3 rounded space-y-2">
                 {/* Added Lines */}
                 {v.diffSummary?.addedLines?.length ? (
                   <div>
@@ -194,5 +197,13 @@ export default function VersionHistoryPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function VersionHistoryPage() {
+  return (
+    <Suspense fallback={<div className="p-6 max-w-5xl mx-auto">Loading version history...</div>}>
+      <VersionHistoryContent />
+    </Suspense>
   );
 }
